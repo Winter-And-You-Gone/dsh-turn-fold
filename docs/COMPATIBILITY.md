@@ -208,6 +208,7 @@ running）语义两代契约一致、零回归；所有切换仍只调用 `turnP
 | 0.2.2-rc.1 | modern | 新形状 | modern | reactive | official（客户端契约面与 0.2.1 同形；0.2.2 只叠加 `conversation.chat.text-interaction` / `chat.user.before` slot、package-asset 路由与 `foldedReplies` 设置（默认保留全部回复），并移除插件未用的 `fileMentions` / `compactAnswer` / `data-turn-process-answer`） |
 | 0.2.2-rc.2 | modern | 新形状 | modern | reactive | official（仍为叠加式：新增 `conversation.chat.markdown.fence` slot / `consumeOlder` 分页消费 / `conversation.hero.frame` 包裹层 / composer 粘贴路由 / `sessionHeader` 菜单；ProcessActivity 词表新增 `context`（全-Context 组，running 永不取该值）——插件花色映射已补 context→spade；Step DOM 钩子 / 会话锚点 / owner state / TextShimmer 逐字未变） |
 | 0.2.2-rc.3 | modern | 新形状 | modern | reactive | official（ui-chat / ui-conversation / boot 源码零变更，仅各 package.json 版本号 bump；契约面与 0.2.2-rc.2 完全同形） |
+| 0.3.0-rc.2 | modern | 新形状 | modern | reactive | official（**插件消费的六个契约面逐字未变**：TurnProcessOwnerProps 五字段 / `ChatNodeOwnerProps.turnProcess` / `turnDataSource` / Step DOM 钩子 / 会话锚点 / TextShimmer。0.3.0 的变更全在插件不使用或已消化的一侧：①presentation 策略改为 slot 注入——`ChatNodeHookContext` 新增必填 `usePresentation`、`PresentationInjected` 删除，插件不注入 `hooks.presentation` 亦不自建 hook context → 无影响；②React 18.3→19.3——`react` 仍在 `packages/client/web/src/platform.ts` 的 `PLATFORM_MODULES` 基线 external 表内，插件 `require("react")` 取宿主唯一实例，devDependency 只影响本仓测试；③ui-slots / ui-primitives 改 `/client` 子路径导出——插件零官方运行时依赖；④`sessionProjections.register` 改返回 thenable（definition 仍同步安装，冲突改为内部 reject）——宿主半边已在 `index.js` 里接住 reject 并告警。release commit `3c8592f541`） |
 
 ### Live-host acceptance：已真机验收的版本（2026-10-06，RELEASE GATE PASSED）
 
@@ -552,4 +553,3 @@ Official Turn + Legacy Step 都必须等真实旧宿主矩阵通过后才会放�
 结论是**失败**（3 键 backend 安装后自行 teardown，折叠未生效），0.1.2 / 0.1.5 连官方 npm
 runtime 都起不来（`hmr.registerConfig` 阻塞），0.1.6 仍走 hybrid（同一 blocker）；这三档目前
 只有 source-audited / contract-harness verified。
-

@@ -147,6 +147,7 @@ dsh plugin --profile web remove @winteries/dsh-turn-fold
 | 0.1.7-rc.1 · 0.1.7-rc.2 · 0.2.0-rc.2 | **LIVE-HOST VERIFIED** |
 | 0.2.1-rc.2 · 0.2.2-rc.1 | **CONTRACT-VERIFIED + LOAD/APPLY VERIFIED** |
 | 0.2.1-rc.3 · 0.2.2-rc.2 · 0.2.2-rc.3 | **CONTRACT-VERIFIED** |
+| 0.3.0-rc.2 | **CONTRACT-VERIFIED**（release commit `3c8592f541`；桌面端已在该版本上加载运行） |
 
 能力探测、Legacy 兼容层、逐版本矩阵与验收记录见
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。

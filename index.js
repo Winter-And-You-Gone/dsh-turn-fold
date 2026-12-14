@@ -340,7 +340,16 @@ export function apply(ctx) {
         console.warn('[dsh-turn-fold] sessionProjections.register unavailable; turn metrics stay client-only')
         return
       }
-      registry.register(turnFoldMetricsProjection)
+      // 0.3.0 起 register() 返回 thenable（内部 Object.assign(dispose, promise)）：
+      // definition 仍同步安装，但 stateVersion/summary 冲突改为内部 reject + 记日志，
+      // **不再同步抛**——上面这层 try/catch 看不见它。不接住的话 unit 会静默 inert，
+      // 前端只剩客户端 fallback（重载后 TTFT / tok/s 变「—」）且没有任何提示。
+      // 只走 then/catch 做 thenable 吸收，**绝不调用**返回值（那是已废弃的 dispose 形态）。
+      // 旧宿主返回普通 dispose 函数时不带 then → Promise.resolve 直接解析，catch 不触发。
+      const registered = registry.register(turnFoldMetricsProjection)
+      Promise.resolve(registered).catch((error) => {
+        console.warn('[dsh-turn-fold] turn metrics projection registration failed:', error)
+      })
     } catch (error) {
       console.warn('[dsh-turn-fold] turn metrics projection registration skipped:', error)
     }

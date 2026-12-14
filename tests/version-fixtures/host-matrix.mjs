@@ -118,6 +118,13 @@ export const HOST_VERSION_FIXTURES = [
     expect: { turnFold: 'modern', stepFold: 'modern', metrics: 'reactive', sessionScope: 'official', mode: 'modern' },
     note: 'ui-chat / ui-conversation / boot 源码零变更（仅各 package.json 版本号 bump），插件契约面与 0.2.2-rc.2 完全同形',
   },
+  {
+    version: '0.3.0-rc.2',
+    tag: 'dsh-v0.3.0-rc.2',
+    probe: { officialTurnProcess: true, officialStandardKit: true, turnDataSource: true, stepGroups: true, sessionDomScope: true, conversationContentAnchor: true, oldShimmer: false, newShimmer: true, transcriptView: true, turnOwnerHasContent: true },
+    expect: { turnFold: 'modern', stepFold: 'modern', metrics: 'reactive', sessionScope: 'official', mode: 'modern' },
+    note: '插件消费的六个契约面逐字未变（TurnProcessOwnerProps 五字段 / ChatNodeOwnerProps.turnProcess / turnDataSource / Step DOM 钩子 / 会话锚点 / TextShimmer）；0.3.0 的变更为 ①chat-node presentation hook（ChatNodeHookContext 新增必填 usePresentation、删除 PresentationInjected——插件不注入 hooks.presentation，天然免疫）②React 18→19.3（react 在 platform.ts 基线 external 表里，插件 require("react") 取宿主实例）③ui-slots/ui-primitives 改 /client 子路径（插件零官方依赖）④sessionProjections.register 改返回 thenable（宿主半边已接住）',
+  },
 ]
 
 /** 由 fixture 的 probe 生成能力矩阵的输入（每个探针独立审计、绝不互相推导）。 */

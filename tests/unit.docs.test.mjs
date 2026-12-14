@@ -66,6 +66,7 @@ const SHARED_LITERALS = [
   ['66491b05e3', '0.2.2-rc.1 release commit（0.2.2 客户端契约 + LOAD/APPLY 核对）'],
   ['ddac96760b', '0.2.2-rc.2 release commit（叠加式新增 + context 词表项审计）'],
   ['38a6a5c965', '0.2.2-rc.3 release commit（仅版本 bump，契约面同 rc.2）'],
+  ['3c8592f541', '0.3.0-rc.2 release commit（React 19 + presentation hook 审计）'],
   ['21638c5631', '审计过的官方 master commit（样式注册面）'],
   ['dsh-client-ui-chat', '官方契约包名'],
   ['dsh-client-ui-conversation', '官方契约包名'],
