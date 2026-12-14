@@ -167,6 +167,7 @@ per-entry containment).
 | 0.1.7-rc.1 · 0.1.7-rc.2 · 0.2.0-rc.2 | **LIVE-HOST VERIFIED** |
 | 0.2.1-rc.2 · 0.2.2-rc.1 | **CONTRACT-VERIFIED + LOAD/APPLY VERIFIED** |
 | 0.2.1-rc.3 · 0.2.2-rc.2 · 0.2.2-rc.3 | **CONTRACT-VERIFIED** |
+| 0.3.0-rc.2 | **CONTRACT-VERIFIED** (release commit `3c8592f541`; the desktop app already loads and runs it there) |
 
 Capability probing, the Legacy layer, the per-version matrix and the live-host acceptance
 records are documented in Chinese only: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).

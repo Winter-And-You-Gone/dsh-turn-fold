@@ -28,6 +28,16 @@
 //   唯一词表级变化是 ProcessActivity 新增 context（全-Context 组，running 永不取该值，
 //   插件 ACTIVITY_SUIT 已补 context→spade）；rc.3 对 ui-chat / ui-conversation / boot 仅
 //   版本号 bump。Step DOM 钩子 / 会话锚点 / owner state / TextShimmer 逐字未变。
+//   0.3.0-rc.2 已核对（2026-12-15，release commit 3c8592f541）：**插件消费的六个契约面
+//   逐字未变**（TurnProcessOwnerProps 五字段 / ChatNodeOwnerProps.turnProcess /
+//   turnDataSource / Step DOM 钩子 / 会话锚点 / TextShimmer）。0.3.0 的变更全部落在
+//   插件不使用或已消化的一侧：①chat-node presentation hook —— ChatNodeHookContext 增加
+//   必填 usePresentation、PresentationInjected 删除；插件不注入 hooks.presentation、
+//   也不自建 hook context → 无影响；②React 18.3→19.3 —— react 在 platform.ts 的基线
+//   external 表内，插件 require("react") 取的是宿主唯一实例（devDependency 仅影响本仓测试）；
+//   ③ui-slots / ui-primitives 改 /client 子路径导出 —— 插件零官方运行时依赖；
+//   ④sessionProjections.register 改返回 thenable —— 宿主半边已在 index.js 里接住 reject。
+//   ⇒ 本矩阵只需把同一组 fixture 再跑一份 0.3.0 版本标注。
 // 本文件用同一组官方形状 fixtures 显式按版本标注跑双份断言，锁定
 // "一个实现 + feature detection"——禁止 if DSH 0.1.7 / if DSH 0.2.0 分叉。
 import { describe, it, beforeEach } from 'node:test'
@@ -58,6 +68,7 @@ const VERSIONS = [
   { label: '0.2.2-rc.1', commit: '66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db' },
   { label: '0.2.2-rc.2', commit: 'ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c' },
   { label: '0.2.2-rc.3', commit: '38a6a5c965aa99ab525161efb7cc5cf1fe62fced' },
+  { label: '0.3.0-rc.2', commit: '3c8592f5417a5cb74e52832ac656260f3a3b58ee' },
 ]
 
 // 每个版本的 contract shapes 一致（审计结论）——fixture 工厂按版本打标复用。
@@ -83,8 +94,8 @@ function renderTurnBar(props) {
   }
 }
 
-// ══════════════ A. Slot contract：turn-process renderer props（七版本） ══════════════
-describe('版本矩阵 A：turn-process slot renderer props（contract/slots.ts 七版本一致）', () => {
+// ══════════════ A. Slot contract：turn-process renderer props（八版本） ══════════════
+describe('版本矩阵 A：turn-process slot renderer props（contract/slots.ts 八版本一致）', () => {
   for (const v of VERSIONS) {
     it(v.label + '：closed Turn + owner → 折叠栏，aria-expanded 来自 owner.open', () => {
       const f = fixturesFor(v)
@@ -270,7 +281,7 @@ describe('版本矩阵 D：metrics 数据形状（turn-tail 聚合 + assistant-s
 })
 
 // ══════════════ E. Step DOM：0.1.7 平铺 shimmer / 0.2.0 嵌套 TextShimmer ══════════════
-describe('版本矩阵 E：Step Group DOM soft hooks（七版本 DOM 形状）', () => {
+describe('版本矩阵 E：Step Group DOM soft hooks（八版本 DOM 形状）', () => {
   // 从皮肤 CSS 提取 running 选择器（与 unit.css.test 同款解析；轮换 mask 规则）。
   // :has(...) 后必须紧跟卡牌位——排除 completed fan 规则里的 :not(:has(...)) 排除子句。
   function runningHostSelectors(skin) {
@@ -308,7 +319,7 @@ describe('版本矩阵 E：Step Group DOM soft hooks（七版本 DOM 形状）',
 
   beforeEach(() => { T.settings.iconStyle = 'poker'; T.applyIconStyle() })
 
-  for (const shape of ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3']) {
+  for (const shape of ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.3.0-rc.2']) {
     it(shape + ' 官方 DOM → running 选择器命中（任一 shimmer 契约），轮换 mask 规则到位', () => {
       const skin = document.querySelector('style[data-plugin-css="' + T.SKIN_CSS_ID + '"]').textContent
       const selectors = runningHostSelectors(skin)
