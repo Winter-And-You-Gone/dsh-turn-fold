@@ -4161,7 +4161,7 @@ window.__ModuleLoader__.load({
 				parts.push(zh ? "— token" : "— tokens");
 			}
 			if (metrics.tokensPerSecond !== undefined) {
-				parts.push(formatTokPerSec(metrics.tokensPerSecond) + (zh ? "tok/s" : " tok/s"));
+				parts.push(formatTokPerSec(metrics.tokensPerSecond) + " tok/s");
 			} else if ("tokensPerSecond" in metrics) {
 				parts.push("— tok/s");
 			}

@@ -256,7 +256,7 @@ describe('Turn renderer：closed 相（折叠语义全部来自官方 turnProces
 // 真实回合数据（落盘事件夹具）驱动的渲染：reload / 历史会话路径
 // ══════════════════════════════════════════════════════════════════════
 describe('历史会话渲染：durable projection 用真实回合数据救回首字与 tok/s', () => {
-  it('客户端无 timing + durable 有真实值 → 标签显示 首字1.5s / 141tok/s', async () => {
+  it('客户端无 timing + durable 有真实值 → 标签显示 首字1.5s / 141 tok/s', async () => {
     const { readFileSync } = await import('node:fs')
     const host = await import('../index.js')
     const fixture = JSON.parse(readFileSync(new URL('./fixtures/real-turn-slice.json', import.meta.url), 'utf8'))
@@ -281,7 +281,7 @@ describe('历史会话渲染：durable projection 用真实回合数据救回首
     })
     const label = barLabel()
     assert.ok(label.includes('首字1.5s'), 'durable 真实 TTFT 必须出现：' + label)
-    assert.ok(label.includes('141tok/s'), 'durable 真实 decode-speed 必须出现：' + label)
+    assert.ok(label.includes('141 tok/s'), 'durable 真实 decode-speed 必须出现：' + label)
   })
 })
 
@@ -329,7 +329,7 @@ describe('同一实例状态机：running → settled → open → native → po
       assert.equal(rightSvg(), null, 'B: poker 右侧不再有折叠箭头（Fold 状态由 Poker 自身表达）')
       assert.equal(container.querySelector('button.ccg-turn-bar-main').getAttribute('aria-expanded'), 'false')
       const bLabel = label()
-      assert.ok(bLabel.includes('首字0.8s') && bLabel.includes('370,202 token') && bLabel.includes('263tok/s') && bLabel.includes('缓存93.99%') && bLabel.includes('22分34秒'), 'B: 字段齐全：' + bLabel)
+      assert.ok(bLabel.includes('首字0.8s') && bLabel.includes('370,202 token') && bLabel.includes('263 tok/s') && bLabel.includes('缓存93.99%') && bLabel.includes('22分34秒'), 'B: 字段齐全：' + bLabel)
       assert.ok(container.querySelector('.ccg-turn-bar-right').textContent.includes('第13轮'), 'B: 第 N 轮在')
       assert.ok(container.querySelector('.ccg-gear-button'), 'B: 齿轮在')
       clickMain()
@@ -353,7 +353,7 @@ describe('同一实例状态机：running → settled → open → native → po
       assert.ok(String(dChevron.getAttribute('style')).includes('rotate(180deg)'), 'D: 展开态 chevron 向上')
       assert.equal(rightSvg(), null, 'D: native 右侧无箭头（唯一 chevron 在左侧）')
       const dLabel = label()
-      assert.ok(dLabel.includes('22分34秒') && dLabel.includes('首字0.8s') && dLabel.includes('370,202 token') && dLabel.includes('263tok/s') && dLabel.includes('缓存93.99%'), 'D: 增强字段全保留：' + dLabel)
+      assert.ok(dLabel.includes('22分34秒') && dLabel.includes('首字0.8s') && dLabel.includes('370,202 token') && dLabel.includes('263 tok/s') && dLabel.includes('缓存93.99%'), 'D: 增强字段全保留：' + dLabel)
       assert.ok(container.querySelector('.ccg-turn-bar-right').textContent.includes('第13轮'), 'D: 第 N 轮在')
       assert.ok(container.querySelector('.ccg-gear-button'), 'D: 齿轮在')
 
@@ -474,7 +474,7 @@ describe('唯一 Fold icon（Poker 右侧不再有折叠箭头）', () => {
       assert.equal(rightIcons().length, 0, '右侧区域不得含任何箭头图形')
       assert.ok(rightArea().textContent.includes('第13轮'), '第 N 轮保留')
       assert.ok(container.querySelector('.ccg-gear-button'), '齿轮保留')
-      assert.ok(barLabel().includes('首字0.8s') && barLabel().includes('263tok/s'), '字段保留：' + barLabel())
+      assert.ok(barLabel().includes('首字0.8s') && barLabel().includes('263 tok/s'), '字段保留：' + barLabel())
     } finally { act(() => { T.setIconStyle('poker') }) }
   })
 

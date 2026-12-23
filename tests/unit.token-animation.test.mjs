@@ -556,12 +556,12 @@ describe('token 视觉增长 F：Running Turn 栏端到端', () => {
     // D. 下一个 assistant-step 可见输出 → 从 canonical 基线继续增长
     render(runningProps([settledStep, makeRunningStepData(2, { time: T0 + 40100, blocks: [REASONING('继续分析')] })]))
     assert.equal(listenerCount(), 1)
-    const tpsAtResume = /([\d.]+)tok\/s/.exec(visualLabel())[1]
+    const tpsAtResume = /([\d.]+) tok\/s/.exec(visualLabel())[1]
     tick(3)
     assert.equal(visualTokens(), 6226, 'canonical + 12')
     assert.ok(srLabel().includes(CANONICAL_AFTER_FIRST_USAGE), '读屏值恒为 canonical：' + srLabel())
-    assert.equal(/([\d.]+)tok\/s/.exec(visualLabel())[1], tpsAtResume, 'tok/s 是真实 decode 值，不随视觉增长变化')
-    assert.equal(/([\d.]+)tok\/s/.exec(srLabel())[1], tpsAtResume, '视觉与读屏 tok/s 完全一致')
+    assert.equal(/([\d.]+) tok\/s/.exec(visualLabel())[1], tpsAtResume, 'tok/s 是真实 decode 值，不随视觉增长变化')
+    assert.equal(/([\d.]+) tok\/s/.exec(srLabel())[1], tpsAtResume, '视觉与读屏 tok/s 完全一致')
     // E. settle：只剩真实值（canonical），tick 无效
     render({
       node: makeTurnNode({ status: 'closed', startTime: T0, endTime: T1, reason: 'completed', steps: [] }),

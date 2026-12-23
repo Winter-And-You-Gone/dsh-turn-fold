@@ -281,7 +281,7 @@ describe('格式化（中英文）', () => {
     setLang('zh-CN')
     assert.equal(
       T.turnHeaderLabel({ durationMs: 92000, ttftMs: 1200, tokens: 12345, tokensPerSecond: 34.2, cacheHitPercent: '80.00' }),
-      '耗时1分32秒 · 首字1.2s · 12,345 token · 34tok/s · 缓存80.00%',
+      '耗时1分32秒 · 首字1.2s · 12,345 token · 34 tok/s · 缓存80.00%',
     )
     setLang('en')
     assert.equal(
@@ -306,7 +306,7 @@ describe('格式化（中英文）', () => {
     )
     assert.equal(
       T.turnHeaderLabel(T.filterVisibleMetrics({ durationMs: 4000, ttftMs: 700, tokens: 8432, outputTokens: 8400, tokensPerSecond: 2100, cacheHitPercent: '91.42' })),
-      '耗时4秒 · 首字0.7s · 8,432 token · 2100tok/s · 缓存91.42%',
+      '耗时4秒 · 首字0.7s · 8,432 token · 2100 tok/s · 缓存91.42%',
     )
     setLang('en')
     assert.equal(
@@ -375,7 +375,7 @@ describe('字段显隐（filterVisibleMetrics + 持久化）', () => {
     setLang('zh-CN')
     T.setFieldVisible('ttft', false)
     const label = T.turnHeaderLabel(T.filterVisibleMetrics({ durationMs: 8000, ttftMs: undefined, tokens: 12345, outputTokens: 11000, tokensPerSecond: 1800, cacheHitPercent: '88.12' }))
-    assert.equal(label, '耗时8秒 · 12,345 token · 1800tok/s · 缓存88.12%')
+    assert.equal(label, '耗时8秒 · 12,345 token · 1800 tok/s · 缓存88.12%')
     assert.ok(!label.includes('首字'), '关闭的 TTFT 字段不得出现（连 — 也不显示）')
     T.setFieldVisible('ttft', true)
   })
