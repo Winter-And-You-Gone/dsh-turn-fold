@@ -296,25 +296,28 @@ describe('版本矩阵 E：Step Group DOM soft hooks（八版本 DOM 形状）',
     // 0.2.0：<span data-shimmer><span class=label>（TextShimmer 嵌套，属性在外层）
     const host = document.createElement('div')
     host.setAttribute('data-step-process', '')
+    const btn = document.createElement('button')
+    btn.setAttribute('data-process-activity', 'thinking')
     const icon = document.createElement('span')
     icon.setAttribute('data-step-process-icon', '')
-    host.appendChild(icon)
+    btn.appendChild(icon)
     const shimmer = document.createElement('span')
     if (shimmerShape === '0.1.7-rc.2') {
-      host.appendChild(shimmer)
+      btn.appendChild(shimmer)
       shimmer.setAttribute('data-text-shimmer', 'true')
       const label = document.createElement('span')
       label.className = 'label'
       shimmer.appendChild(label)
     } else {
       shimmer.setAttribute('data-shimmer', 'true')
-      host.appendChild(shimmer)
+      btn.appendChild(shimmer)
       const label = document.createElement('span')
       label.className = 'label'
       shimmer.appendChild(label)
     }
+    host.appendChild(btn)
     document.body.appendChild(host)
-    return { host, cleanup: () => host.remove() }
+    return { host: btn, root: host, cleanup: () => host.remove() }
   }
 
   beforeEach(() => { T.settings.iconStyle = 'poker'; T.applyIconStyle() })

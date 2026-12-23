@@ -621,15 +621,15 @@ describe('Legacy Turn I：渲染器', () => {
       renderTurn(env, snap, ['a1'])
       assert.equal(container.querySelectorAll('[data-host="a1"] [data-tf-legacy-turn="header"]').length, 1, '静态栏仍然渲染（不可折叠 ≠ 无栏）')
       assert.equal(hiddenTurnMembers(), 0, '纯问答零隐藏')
-      const bar = container.querySelector('button.ccg-turn-bar-main')
-      assert.ok(bar, '主区域是 button（非 running）')
+      const bar = container.querySelector('div.ccg-turn-bar-main')
+      assert.ok(bar, '不可折叠静态栏是 div（不进 Tab 键序）')
       assert.equal(bar.getAttribute('data-tf-static'), 'true', '静态栏标记')
       assert.equal(bar.getAttribute('aria-expanded'), null, '无折叠语义')
       const content = container.querySelector('[data-host="a1"] [data-fake="assistant-step"]')
       assert.ok(content, 'final answer 内容在场')
       assert.equal(content.closest('[data-tf-legacy-turn="member"]'), null, '内容不在可隐藏 wrapper 内')
       // 点击静态栏不产生任何折叠状态
-      clickTurnBar()
+      act(() => { bar.dispatchEvent(new sharedWindow.MouseEvent('click', { bubbles: true })) })
       assert.equal(T.legacyReadTurnOpen('sess-turn-1', 1), null, '静态栏点击不写 open store')
     } finally { dispose() }
   })

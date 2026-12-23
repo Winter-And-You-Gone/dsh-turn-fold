@@ -153,7 +153,7 @@
   cards, ≈378 KB for 5 cards, ≈3 MB after 10 variants) that is written once and **never rewritten**;
   on top of that, the per-group rule tables (`style-step-cards` / `style-step-files`) are rewritten
   wholesale whenever their content changes. (Since 2026-10-13 `iconStyle = native` no longer
-  generates those assets or the skin sheet — see the volume gating above — but the poker-mode
+  generates those assets or the skin sheet — see [POKER-SKIN.en.md](POKER-SKIN.en.md) — but the poker-mode
   volume is unchanged, so the lead still stands.)
 - **Metrics read surface (read-only official data, no membership recomputation)**:
   `node.location.turn` (`TurnLocation`: start/end/status/reason/steps) + turn data store
@@ -191,7 +191,7 @@
 ## Notes
 
 - Compatibility target: the **DSH 0.1.7-rc.1 / 0.1.7-rc.2 / 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.1-rc.3
-  / 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 `conversation.chat.node` + `turn-process` owner-state
+  / 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.2 `conversation.chat.node` + `turn-process` owner-state
   contract** (the first
   three are LIVE-HOST VERIFIED; 0.2.1-rc.2 is CONTRACT-VERIFIED against release commit
   `d1b9c04067` and the version matrix, plus LOAD/APPLY VERIFIED on a source-built 0.2.1-rc.2
@@ -202,9 +202,11 @@
   exceptions; Turn Bar takeover still needs a real model session; 0.2.2-rc.2 is
   CONTRACT-VERIFIED against release commit `ddac96760b` — additive-only plus the new
   `context` ProcessActivity word-list entry, already consumed by the plugin's suit map;
-  0.2.2-rc.3 is CONTRACT-VERIFIED against release commit `38a6a5c965` — version bumps only —
-  see the capability
-  matrix above). The full contract surface
+  0.2.2-rc.3 is CONTRACT-VERIFIED against release commit `38a6a5c965` — version bumps only;
+  0.3.0-rc.2 is CONTRACT-VERIFIED against release commit `3c8592f541` — React 19 via
+  `PLATFORM_MODULES`, presentation moved to slot injection, and `sessionProjections.register`
+  thenable rejection handled in `index.js` — see the capability
+  matrix in [COMPATIBILITY.md](COMPATIBILITY.md)). The full contract surface
   exists from 0.1.7-rc.1 onward (`TurnProcessOwnerProps`, the reactive `useTurnData` hook,
   `ChatNodeStore.turnDataSource` — verified against the rc.1 sources).
   **Older versions are no longer declared compatible** — a dormant install does not
@@ -232,8 +234,8 @@
 - **Integration dependency list** (check against DSH upgrades; audited via a
   contract-by-contract diff of 0.1.7-rc.2 `787b746b80` ↔ 0.2.0-rc.2 `c1b47e41fc` ↔
   0.2.1-rc.2 `d1b9c04067` ↔ 0.2.1-rc.3 `1f81c047fc` ↔ 0.2.2-rc.1 `66491b05e3` ↔
-  0.2.2-rc.2 `ddac96760b` ↔ 0.2.2-rc.3 `38a6a5c965`: the
-  Public/stable contracts are unchanged across all seven releases; 0.2.1 only adds the
+  0.2.2-rc.2 `ddac96760b` ↔ 0.2.2-rc.3 `38a6a5c965` ↔ 0.3.0-rc.2 `3c8592f541`: the
+  Public/stable contracts are unchanged across all eight releases; 0.2.1 only adds the
   `interrupted` stop semantics, group-tree placement, and the `engines.dsh` preflight; rc.3
   only bumps the version and the `engines.dsh` ceiling; 0.2.2 only adds the
   `conversation.chat.text-interaction` / `conversation.chat.user.before` slots, the
@@ -242,8 +244,11 @@
   which the plugin uses); 0.2.2-rc.2 further adds the `conversation.chat.markdown.fence`
   slot / `consumeOlder` / the `conversation.hero.frame` wrapper / composer paste routing /
   the `sessionHeader` menu and extends the ProcessActivity word list with `context`
-  (all-Context groups; the plugin's suit map already covers it), and 0.2.2-rc.3 only bumps
-  package.json versions — all either already consumed by the plugin or host-side behaviour):
+  (all-Context groups; the plugin's suit map already covers it), 0.2.2-rc.3 only bumps
+  package.json versions, and 0.3.0-rc.2 moves presentation to slot injection (unused here),
+  upgrades React to 19.3 (still provided by `PLATFORM_MODULES`), moves `TextShimmer` to
+  `src/client/`, and makes `sessionProjections.register` return a thenable (handled in
+  `index.js`) — all either already consumed by the plugin or host-side behaviour):
   - **Cordis activation**: `exports.inject = ["slots"]` + `ctx.inject(["slots"], …)`
     (the client slots service and keyed-slot registration semantics; the official
     `boot-client` is unchanged);

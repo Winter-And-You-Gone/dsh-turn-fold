@@ -334,6 +334,7 @@ window.__ModuleLoader__.load({
 					if (!native) ensureCompletedFaceSetAssets();  // 切回 poker：补齐 native 期间跳过的资产
 					stepCardStyleEl.disabled = native;
 				}
+				if (legacyStepStyleEl) legacyStepStyleEl.disabled = native;
 			} catch (e) { /* 忽略 */ }
 		}
 		/** 皮肤 CSS 惰性生成（幂等：已有内容不再重写）。
@@ -487,6 +488,9 @@ window.__ModuleLoader__.load({
 				if (!Object.prototype.hasOwnProperty.call(merged, suit)) merged[suit] = given[suit];
 			}
 			pack.pokerPips = merged;
+			if (pack.pokerSpinDeepseek !== undefined && typeof pack.pokerSpinDeepseek !== "string") {
+				delete pack.pokerSpinDeepseek;
+			}
 			return pack;
 		}
 		/** 读取生效的图标配置：localStorage 图标包优先（校验 meta.compat 兼容性 + 形状兜底），
@@ -501,19 +505,23 @@ window.__ModuleLoader__.load({
 					if (raw) {
 						var parsed = JSON.parse(raw);
 						if (parsed && typeof parsed === "object") {
-							// compat 校验：图标包声明 ">=x.y.z" 时与插件版本（NOTICE_VERSION）逐段
-							// 比较——某段大于即兼容、小于即不兼容、相等继续比下一段。注意不能
-							// 逐段只判"小于"：0.4.0 满足 ">=0.3.1"（minor 4>3 已定局，patch 0<1
-							// 不能翻案），否则升版后 localStorage 图标包会被误判不兼容。
+							// compat 校验：图标包声明 ">=x.y.z"（严格数字段）时与插件版本（NOTICE_VERSION）
+							// 逐段比较——某段大于即兼容、小于即不兼容、相等继续比下一段。无法识别的格式
+							// （含预发布后缀、非 >= 语法）视为不兼容并回退内置默认。
 							var compat = parsed.meta && parsed.meta.compat;
 							var ok = true;
-							if (typeof compat === "string" && /^>=/.test(compat)) {
-								var need = compat.slice(2).split(".").map(Number);
-								var have = String(NOTICE_VERSION || "0").split(".").map(Number);
-								for (var ci = 0; ci < Math.max(need.length, have.length); ci++) {
-									var nv = need[ci] || 0, hv = have[ci] || 0;
-									if (hv > nv) break;
-									if (hv < nv) { ok = false; break; }
+							if (compat !== undefined) {
+								var cm = typeof compat === "string" ? /^>=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(compat.trim()) : null;
+								if (!cm) {
+									ok = false;
+								} else {
+									var need = [Number(cm[1]), Number(cm[2] || 0), Number(cm[3] || 0)];
+									var hm = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(NOTICE_VERSION || "0"));
+									var have = hm ? [Number(hm[1]), Number(hm[2] || 0), Number(hm[3] || 0)] : [0, 0, 0];
+									for (var ci = 0; ci < 3; ci++) {
+										if (have[ci] > need[ci]) break;
+										if (have[ci] < need[ci]) { ok = false; break; }
+									}
 								}
 							}
 							if (ok) return normalizeIconConfig(parsed);
@@ -711,9 +719,10 @@ window.__ModuleLoader__.load({
 		/** 正立版运行 SVG（收起态用）：把生成块最外层那层
 		 *  `<g class="tf-step-flat-rotation" transform="rotate(<角> 8 8)">` 包装摘掉。
 		 *  生成块仍是唯一数据源——动画本体只烘焙一次，倾斜/正立只差这一层包装。 */
-		var STEP_RUNNING_POKER_SVG_FLAT = STEP_RUNNING_POKER_SVG
-			.replace(/<g class="tf-step-flat-rotation" transform="rotate\([^)]*\)">/, '')
-			.replace(/<\/g><\/svg>$/, '</svg>');
+		var STEP_RUNNING_POKER_SVG_FLAT = STEP_RUNNING_POKER_SVG.replace(
+			/<g class="tf-step-flat-rotation" transform="rotate\([^)]*\)">([\s\S]*)<\/g><\/svg>$/,
+			'$1</svg>'
+		);
 		/** SVG → CSS mask data-URI。作为 mask 仅使用 alpha 通道，伪元素的
 		 *  background-color:currentColor 决定实际牌线颜色（跟随 DSH 主题）。 */
 		function stepRunningPokerMask(svg) {
@@ -893,13 +902,14 @@ window.__ModuleLoader__.load({
 			//   守卫见 tests/unit.css.test.mjs「平面旋转契约」。
 			// 旧版 Step 无 poker 实现（Step 皮随 Native Fold 重构引入）；本动画不依赖 Turn 侧代码。
 			var runningCard = ['data-text-shimmer', 'data-shimmer'].map(function (attr) {
-				return '[data-step-process]:has([' + attr + '="true"]) [data-step-process-icon]::before';
+				return '[data-step-process] [data-process-activity]:has([' + attr + '="true"]) [data-step-process-icon]::before';
 			}).join(",");
 			rules.push(runningCard + '{-webkit-mask-image:' + STEP_RUNNING_POKER_MASK_FLAT + ';mask-image:' + STEP_RUNNING_POKER_MASK_FLAT + ';-webkit-mask-size:24px 24px;mask-size:24px 24px;-webkit-mask-position:center;mask-position:center;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}');
 			// 运行中 + 展开：倾斜版（官方 aria-expanded 事实，与 completed 扇形同源）。
-			// 特异性 (0,5,1) 高于基础 running (0,3,1)，且排在它后面 → 展开态稳定覆盖。
+			// shimmer 宿主统一挂在 [data-process-activity]（官方两代 TextShimmer 都在该按钮内），
+			// 避免误命中展开后 [data-step-process-body] 内子节点的 shimmer。
 			var runningCardTilt = ['data-text-shimmer', 'data-shimmer'].map(function (attr) {
-				return '[data-step-process]:has([' + attr + '="true"]) [data-process-activity][aria-expanded="true"] [data-step-process-icon]::before';
+				return '[data-step-process] [data-process-activity][aria-expanded="true"]:has([' + attr + '="true"]) [data-step-process-icon]::before';
 			}).join(",");
 			rules.push(runningCardTilt + '{-webkit-mask-image:' + STEP_RUNNING_POKER_MASK + ';mask-image:' + STEP_RUNNING_POKER_MASK + ';-webkit-mask-size:24px 24px;mask-size:24px 24px;-webkit-mask-position:center;mask-position:center;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}');
 			// reduced-motion：不播放轮换动画——直接显示静态 activity 花色牌（mask 换回 --tf-suit）；
@@ -1366,16 +1376,23 @@ window.__ModuleLoader__.load({
 		function ensureCompletedFaceSetCss(set) {
 			if (completedFaceSetsWritten[set.id]) return;
 			if (settings.iconStyle !== "poker") return;
-			completedFaceSetsWritten[set.id] = true;
 			try {
 				if (typeof document === "undefined") return;
-				var elId = STEP_FACE_CSS_ID + "-" + set.id;
-				if (document.querySelector('style[data-plugin-css="' + elId + '"]') !== null) return;
-				var tag = document.createElement("style");
-				tag.dataset.plugin = "@winteries/dsh-turn-fold";
-				tag.dataset.pluginCss = elId;
-				tag.textContent = completedFaceSetCss(set);
-				document.head.appendChild(tag);
+				var contentKey = String(set.key).replace(/[^a-zA-Z0-9_-]/g, "-");
+				var elId = STEP_FACE_CSS_ID + "-" + contentKey;
+				var css = completedFaceSetCss(set);
+				var tag = document.querySelector('style[data-plugin-css="' + elId + '"]');
+				if (tag !== null) {
+					// 热重载后重写同变体内容，避免旧 set.id 或旧图标包残留
+					if (tag.textContent !== css) tag.textContent = css;
+				} else {
+					tag = document.createElement("style");
+					tag.dataset.plugin = "@winteries/dsh-turn-fold";
+					tag.dataset.pluginCss = elId;
+					tag.textContent = css;
+					document.head.appendChild(tag);
+				}
+				completedFaceSetsWritten[set.id] = true;
 			} catch (e) { /* 资产写入失败 → 该组回落默认视觉，官方折叠不受影响 */ }
 		}
 		/** CSS 属性选择器里的字符串转义（groupKey 是 JSON 文本，含引号）。
@@ -1433,7 +1450,7 @@ window.__ModuleLoader__.load({
 					var idle = ':not(:has([data-shimmer="true"])):not(:has([data-text-shimmer="true"]))';
 					// 两支 = 各自完整的 selector（作用域前缀 + 组条件 + shimmer 排除 + 卡牌位逐支补全），
 					// 声明块只有行尾一份——逗号两边都必须是完整 selector，绝不共享/截断尾部。
-					var stackPre = idle + ' [data-step-process-icon]::before';
+					var stackPre = ' [data-process-activity]' + idle + ' [data-step-process-icon]::before';
 					var stackDecl = '{-webkit-mask-image:var(--tf-face-' + set.id + '-stack);mask-image:var(--tf-face-' + set.id +
 						'-stack);animation-name:tf-face-close-' + set.id + '}';
 					var fanPre = ' [data-process-activity][aria-expanded="true"]' + idle + ' [data-step-process-icon]::before';
@@ -1697,10 +1714,13 @@ window.__ModuleLoader__.load({
 			var sessionKey = sessionKeyOf(sessionId);
 			var active = enabled === true;
 			react.useEffect(function () {
-				if (!active) return undefined;
+				if (!active) { setIsLeader(false); return undefined; }
 				var instance = { id: ++stepCardBridgeSeq, onLeader: function (next) { setIsLeader(next); } };
 				registerStepCardBridge(sessionKey, instance);
-				return function () { unregisterStepCardBridge(sessionKey, instance); };
+				return function () {
+					unregisterStepCardBridge(sessionKey, instance);
+					setIsLeader(false);
+				};
 			}, [sessionKey, active]);
 			return isLeader;
 		}
@@ -1723,11 +1743,11 @@ window.__ModuleLoader__.load({
 			);
 			// 运行中刷新触发器：本组所属 turn 的 tool-call 数据源（成员参数到达/结果落地时通知，
 			// 只作触发器用——成员 key 仍以 group snapshot.members 为准）。身份稳定 → 订阅不抖动。
+			var probeTurn = snapshot && snapshot.data ? snapshot.data.turn : undefined;
 			var toolSource = react.useMemo(function () {
-				var turn = snapshot && snapshot.data ? snapshot.data.turn : undefined;
-				if (!nodeStore || typeof nodeStore.turnDataSource !== "function" || typeof turn !== "number") return undefined;
-				try { return nodeStore.turnDataSource(turn, "tool-call"); } catch (e) { return undefined; }
-			}, [nodeStore, snapshot]);
+				if (!nodeStore || typeof nodeStore.turnDataSource !== "function" || typeof probeTurn !== "number") return undefined;
+				try { return nodeStore.turnDataSource(probeTurn, "tool-call"); } catch (e) { return undefined; }
+			}, [nodeStore, probeTurn]);
 			useSyncExternalStore(
 				toolSource && typeof toolSource.subscribe === "function" ? toolSource.subscribe : subscribeNothing,
 				toolSource && typeof toolSource.getSnapshot === "function" ? toolSource.getSnapshot : getUndefinedSnapshot
@@ -1735,8 +1755,10 @@ window.__ModuleLoader__.load({
 			var state = stepCardGroupState(snapshot, nodeStore, budgetPx);
 			react.useEffect(function () {
 				report(groupKey, state === undefined ? null : state);
-				return function () { report(groupKey, null); };
 			}, [groupKey, state && state.count, state && state.closed, state && state.filesText, report]);
+			react.useEffect(function () {
+				return function () { report(groupKey, null); };
+			}, [groupKey, report]);
 			return null;
 		}
 		/** 会话级只读订阅者：官方 group entries → 每组一个 probe → 汇总 → 生成视觉选择器规则。
@@ -1978,14 +2000,14 @@ window.__ModuleLoader__.load({
 						toolCount += 1;
 						lastToolName = legacyToolCallName(mn) || lastToolName;
 					}
-					turn = legacyTurnNumberOf(mn);
+					var mnTurn = legacyTurnNumberOf(mn);
+					if (mnTurn !== undefined) turn = mnTurn;
 				}
 				var tailHasText = legacyHasText(getNode(grp.keys[grp.keys.length - 1]));
-				// 组后是否还有 text 节点：lastTextAt 是单调不减的"最后一个含 text 的下标"，
-				// 所以 O(1) 判据即可（2026-10-13 评审修复：此前每个组都向后线性扫到下一个
-				// text，长工具链 + 末尾才有答案时是 O(G×N)）。
-				var textAfter = order.length > 0
-					&& lastTextAt[order.length - 1] >= grp.index + grp.keys.length;
+				// 组后是否还有 text 节点：lastTextAt[j] 是从右向左扫的"j 及之后首个含 text 的下标"
+				//（无则 -1），所以看 grp 末尾紧接的下标 afterIdx 是否存在 text（O(1)）。
+				var afterIdx = grp.index + grp.keys.length;
+				var textAfter = afterIdx < order.length && lastTextAt[afterIdx] !== -1;
 				grp.memberKeys = memberKeys;
 				grp.count = grp.keys.length;
 				grp.toolCount = toolCount;
@@ -2003,7 +2025,7 @@ window.__ModuleLoader__.load({
 		}
 		/** 节点 → 所属组（memo：同 snapshot 身份只建一次索引）。 */
 		function legacyGroupForNode(snapshot, nodeKey) {
-			if (!snapshot || nodeKey === undefined || nodeKey === null) return null;
+			if (!snapshot || typeof snapshot !== "object" || nodeKey === undefined || nodeKey === null) return null;
 			var index = legacyStepIndexCache.get(snapshot);
 			if (!index) {
 				index = legacyBuildStepIndex(snapshot);
@@ -2161,7 +2183,7 @@ window.__ModuleLoader__.load({
 				if (keys.length === 0) {
 					for (var oi = 0; oi < order.length; oi++) {
 						var n0 = getNode(order[oi]);
-						if (n0 && n0.location && n0.location.kind === "step" && n0.location.turn && n0.location.turn.turn === turn) keys.push(order[oi]);
+						if (n0 && n0.location && (n0.location.kind === "turn" || n0.location.kind === "step") && n0.location.turn && n0.location.turn.turn === turn) keys.push(order[oi]);
 					}
 				}
 				var closed = false;
@@ -2664,14 +2686,14 @@ window.__ModuleLoader__.load({
 				}
 				legacyStepRegistration = null;
 				legacyStepBuiltinRenderers = null;
-				legacyResetStepAttach();          // 物理 backend 没了 → Step 逻辑随之失效（capability 仍 legacy）
-				stopLegacyTurnBootstrap();        // bootstrap 只服务于"尚未安装"；teardown 后不再自动重抢
 				if (reason === "ownership-lost") {
 					legacyStepInstallStats.runtimeOwnershipLosses += 1;
 					legacyStepInstallStats.runtimeTeardowns += 1;
 					legacyStepDegradedReason = "ownership-lost";
 					legacyWarnOnce("ownership-lost", "Legacy Step disabled: runtime shadow ownership was lost; backend torn down");
 				}
+				legacyResetStepAttach();          // 物理 backend 没了 → Step 逻辑随之失效（先置 degradedReason 再通知）
+				stopLegacyTurnBootstrap();        // bootstrap 只服务于"尚未安装"；teardown 后不再自动重抢
 			} finally {
 				legacyStepOwnershipTeardownInProgress = false;
 			}
@@ -2682,7 +2704,7 @@ window.__ModuleLoader__.load({
 		function legacyThinkOnlyNode(n) {
 			return Object.assign({}, n, {
 				data: Object.assign({}, n.data, {
-					blocks: (n.data && n.data.blocks ? n.data.blocks : []).filter(function (b) { return !b || b.kind !== "text"; })
+					blocks: (n.data && n.data.blocks ? n.data.blocks : []).filter(function (b) { return !b || (b.kind !== "text" && b.kind !== "image"); })
 				})
 			});
 		}
@@ -2828,7 +2850,8 @@ window.__ModuleLoader__.load({
 		// ---- legacy 逐组牌面规则（独立样式元素；插件属性天然隔离，无降级策略） ----
 		var LEGACY_STEP_CSS_ID = "dsh-turn-fold/style-step-cards-legacy";
 		var legacyStepStyleEl = null;
-		var legacyStepRulesBySession = new Map();   // sessionKey → css chunk
+		var legacyStepRulesBySession = new Map();   // sessionKey → Map(groupKey → { count })
+		var legacyStepCssBySession = new Map();     // sessionKey → css chunk
 		var legacyStepRulesCache = null;
 		function ensureLegacyStepStyleEl() {
 			if (legacyStepStyleEl || typeof document === "undefined") return legacyStepStyleEl;
@@ -2867,11 +2890,11 @@ window.__ModuleLoader__.load({
 				var b2 = legacyStepRulesBySession.get(sessionKey);
 				b2.forEach(function (v, k) { map[k] = { count: v.count, closed: true }; });
 				var css = buildStepCardRulesCss(map, sessionKey, "legacy");
-				if ((legacyStepRulesBySession.get("__css__" + sessionKey) || "") === css) return;
-				legacyStepRulesBySession.set("__css__" + sessionKey, css);
+				if ((legacyStepCssBySession.get(sessionKey) || "") === css) return;
+				legacyStepCssBySession.set(sessionKey, css);
 				var out = [];
-				legacyStepRulesBySession.forEach(function (v, k) {
-					if (k.indexOf("__css__") === 0 && v) out.push(v);
+				legacyStepCssBySession.forEach(function (v) {
+					if (v) out.push(v);
 				});
 				var merged = out.join("\n");
 				if (merged === legacyStepRulesCache) return;
@@ -2881,11 +2904,11 @@ window.__ModuleLoader__.load({
 		}
 		function clearLegacyStepRulesForSession(sessionKey) {
 			try {
-				legacyStepRulesBySession.delete("__css__" + sessionKey);
+				legacyStepCssBySession.delete(sessionKey);
 				legacyStepRulesBySession.delete(sessionKey);
 				var out = [];
-				legacyStepRulesBySession.forEach(function (v, k) {
-					if (k.indexOf("__css__") === 0 && v) out.push(v);
+				legacyStepCssBySession.forEach(function (v) {
+					if (v) out.push(v);
 				});
 				var merged = out.join("\n");
 				if (legacyStepStyleEl && merged !== legacyStepRulesCache) {
@@ -3143,13 +3166,13 @@ window.__ModuleLoader__.load({
 			};
 			try {
 				var dispose = slots.inject(options.name, function () {
-					try {
-						return slots.register(options, component);
-					} catch (err) {
-						throw err;   // slot 已声明时：同步抛出 → inject 同步 rethrow → 外层统一 note + 事务捕获
-					}
+					return slots.register(options, component);
 				});
-				return { ok: true, dispose: typeof dispose === "function" ? dispose : null, options: options, component: component };
+				if (typeof dispose !== "function") {
+					noteSlotDegradation(options.name, key, new Error("slots.inject did not return a disposer"));
+					return { ok: false, dispose: null, options: options, component: component };
+				}
+				return { ok: true, dispose: dispose, options: options, component: component };
 			} catch (err) {
 				noteSlotDegradation(options.name, key, err);
 				return { ok: false, dispose: null, options: options, component: component };
@@ -3251,7 +3274,8 @@ window.__ModuleLoader__.load({
 				legacyStepInstallStats.rollbacks += 1;
 				legacyStepBuiltinRenderers = null;
 				legacyStepRegistration = null;   // 中途绝不让 registration 非 null 表示成功
-				legacyWarnOnce("ownership-verify", "Legacy Step disabled: shadow ownership verification failed; rolled back");
+				if (failed) legacyWarnOnce("register-fail", "Legacy Step disabled: shadow registration failed; rolled back");
+				else legacyWarnOnce("ownership-verify", "Legacy Step disabled: shadow ownership verification failed; rolled back");
 				return false;
 			}
 			// 5) 安装 ownership monitor（在 COMMIT 之前；不可用/抛错 → 回滚 shadows）
@@ -3316,7 +3340,7 @@ window.__ModuleLoader__.load({
 		function getLegacyStepRegistrationKeys() {
 			return legacyStepRegistration ? legacyStepRegistration.keys.slice() : [];
 		}
-		/** 诊断/测试：安装状态（原子不变量：installed === true 必然 keys 恰好两个）。 */
+		/** 诊断/测试：安装状态（原子不变量：installed === true 必然 keys 为 step-only 2 键或 full-legacy 3 键）。 */
 		function getLegacyStepRegistrationState() {
 			return {
 				installed: legacyStepRegistration !== null,
@@ -3387,22 +3411,35 @@ window.__ModuleLoader__.load({
 		// disabled 属性即皮肤总闸——不再写 document.body attribute）。
 		var CSS_ID = "dsh-turn-fold/style";
 		var SKIN_CSS_ID = "dsh-turn-fold/style-skin";
+		var baseStyleEl = null;
 		var skinStyleEl = null;
+		/** 停用/恢复本插件注入到 document.head 的全部 <style>（卸载零残留，重装即恢复）。 */
+		function setPluginStylesDisabled(disabled) {
+			try {
+				if (typeof document === "undefined") return;
+				var nodes = document.querySelectorAll('style[data-plugin="@winteries/dsh-turn-fold"]');
+				for (var i = 0; i < nodes.length; i++) {
+					nodes[i].disabled = !!disabled;
+				}
+			} catch (e) { /* 样式总闸失败不影响宿主 */ }
+		}
 		// base 样式表：已存在（热重载/测试重复加载）就不重复注入。
 		// 注意下面这一段的缩进是历史遗留（body 与 if 同级），改动时别把它当成作用域错误。
 		if (typeof document !== "undefined") {
-			if (document.querySelector('style[data-plugin-css="' + CSS_ID + '"]') === null) {
-			var tag = document.createElement("style");
-			tag.dataset.plugin = "@winteries/dsh-turn-fold";
-			tag.dataset.pluginCss = CSS_ID;
-			tag.textContent = [
+			try {
+				baseStyleEl = document.querySelector('style[data-plugin-css="' + CSS_ID + '"]');
+				if (baseStyleEl === null) {
+					var tag = document.createElement("style");
+					tag.dataset.plugin = "@winteries/dsh-turn-fold";
+					tag.dataset.pluginCss = CSS_ID;
+					tag.textContent = [
 				/* ── Turn 栏（插件渲染器；官方 turn-process 栏的增强替换） ── */
 				/* 兄弟交互结构：.ccg-turn-row = 主按钮（fold toggle）+ 齿轮按钮（设置），
 				   视觉上仍是一根栏；交互不再依赖 stopPropagation */
 				".ccg-turn-wrap{display:flex;flex-direction:column;min-width:0}",
 				".ccg-turn-row{display:flex;align-items:center;gap:2px;width:100%;min-width:0}",
 				".ccg-turn-bar-main{flex:1 1 auto;display:flex;align-items:center;gap:6px;min-width:0;background:none;border:none;padding:0;margin:0;font:inherit;font-size:14px;line-height:24px;color:var(--dsw-alias-label-secondary,#9ca3af);cursor:pointer;text-align:left}",
-				".ccg-turn-bar-main:hover:not([data-tf-static]):not([data-tf-running]){color:var(--dsw-alias-label-primary,#1f2328)}",
+				"@media (hover:hover){.ccg-turn-bar-main:hover:not([data-tf-static]):not([data-tf-running]){color:var(--dsw-alias-label-primary,#1f2328)}}",
 				".ccg-turn-bar-main[data-tf-static],.ccg-turn-bar-main[data-tf-running]{cursor:default}",
 				".ccg-turn-bar-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
 				".ccg-turn-bar-status{flex:none;color:inherit}",
@@ -3411,9 +3448,9 @@ window.__ModuleLoader__.load({
 				".ccg-turn-bar-right{flex:none;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}",
 				/* 齿轮：独立 <button>，与主按钮兄弟——只负责设置，Tab 次序紧随主按钮 */
 				".ccg-gear-button{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:24px;background:none;border:none;padding:0;margin:0;cursor:pointer;color:var(--dsw-alias-label-tertiary,#9ca3af);border-radius:4px;transition:color .15s ease}",
-				".ccg-gear-button:hover{color:var(--dsw-alias-label-primary,#1f2328)}",
+				"@media (hover:hover){.ccg-gear-button:hover{color:var(--dsw-alias-label-primary,#1f2328)}}",
 				".ccg-gear-button svg{transition:transform .45s cubic-bezier(.22,1,.36,1)}",
-				".ccg-gear-button:hover svg{transform:rotate(90deg)}",
+				"@media (hover:hover){.ccg-gear-button:hover svg{transform:rotate(90deg)}}",
 				".ccg-gear-button:focus-visible{outline:1px solid var(--dsw-alias-brand-primary,#4f6ef7)}",
 				"@media (prefers-reduced-motion:reduce){.ccg-gear-button svg{transition:none!important}}",
 				/* 回合栏下常驻分隔线（收起/展开/运行中都显示）：--dsw-alias-line-secondary
@@ -3456,19 +3493,19 @@ window.__ModuleLoader__.load({
 				".ccg-gear-popup-hint{font-size:12px;color:var(--dsw-alias-label-tertiary,#9ca3af);margin-bottom:10px}",
 				".ccg-gear-popup-fields{display:flex;flex-direction:column;gap:2px}",
 				".ccg-gear-popup-field{display:flex;align-items:center;gap:8px;padding:4px 2px;cursor:pointer;border-radius:6px;color:var(--dsw-alias-label-primary,#1f2328)}",
-				".ccg-gear-popup-field:hover{background:var(--dsw-alias-bg-layer-3,#f3f4f6)}",
+				"@media (hover:hover){.ccg-gear-popup-field:hover{background:var(--dsw-alias-bg-layer-3,#f3f4f6)}}",
 				".ccg-gear-popup-field input[type=checkbox]{margin:0;flex:none;accent-color:var(--dsw-alias-brand-primary,#4f6ef7);cursor:pointer}",
 				".ccg-gear-popup-field label{flex:1;cursor:pointer;user-select:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
 				".ccg-gear-popup-field-desc{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary,#9ca3af)}",
 				".ccg-gear-popup-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}",
 				".ccg-gear-popup-btn{background:var(--dsw-alias-button-primary-fill,var(--dsw-alias-brand-primary,#4f6ef7));color:var(--dsw-alias-label-primary-foreground,#fff);border:none;border-radius:14px;padding:4px 14px;font-size:12px;line-height:18px;cursor:pointer}",
-				".ccg-gear-popup-btn:hover{background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-brand-primary,#4f6ef7))}",
+				"@media (hover:hover){.ccg-gear-popup-btn:hover{background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-brand-primary,#4f6ef7))}}",
 				/* 选择器（图标风格 / Step 皮共用）：分隔线 + 标签 + 选项行 */
 				".ccg-gear-divider{height:1px;background:var(--dsw-alias-border-l2,#e5e7eb);margin:10px 0 8px}",
 				".ccg-gear-icon-selector{margin-bottom:2px}",
 				".ccg-gear-icon-selector-label{font-size:12px;font-weight:600;margin-bottom:6px;color:var(--dsw-alias-label-secondary,#6b7280)}",
 				".ccg-gear-icon-option{display:flex;align-items:center;gap:10px;padding:6px 8px;cursor:pointer;border-radius:8px;border:1.5px solid transparent;transition:border-color .15s ease,background .15s ease;margin-bottom:4px}",
-				".ccg-gear-icon-option:hover{background:var(--dsw-alias-bg-layer-3,#f3f4f6)}",
+				"@media (hover:hover){.ccg-gear-icon-option:hover{background:var(--dsw-alias-bg-layer-3,#f3f4f6)}}",
 				".ccg-gear-icon-option[data-selected]{border-color:var(--dsw-alias-brand-primary,#4f6ef7);background:var(--dsw-alias-bg-layer-3,#f3f4f6)}",
 				/* 选项文字在左、预览图标组在右 */
 				".ccg-gear-icon-option-text{flex:1;min-width:0}",
@@ -3481,7 +3518,8 @@ window.__ModuleLoader__.load({
 				/* 预览放大气泡：悬浮预览图标时在其上方弹出放大版预览（2x） */
 				".ccg-preview-tooltip{position:relative;display:inline-flex}",
 				".ccg-preview-bubble{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%) translateY(3px);z-index:11000;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .12s ease,transform .12s ease}",
-				".ccg-preview-tooltip:hover .ccg-preview-bubble,.ccg-preview-tooltip:focus-within .ccg-preview-bubble{opacity:1;visibility:visible;transform:translateX(-50%) translateY(0)}",
+				"@media (hover:hover){.ccg-preview-tooltip:hover .ccg-preview-bubble{opacity:1;visibility:visible;transform:translateX(-50%) translateY(0)}}",
+				".ccg-preview-tooltip:focus-within .ccg-preview-bubble{opacity:1;visibility:visible;transform:translateX(-50%) translateY(0)}",
 				".ccg-preview-bubble-body{background:var(--dsw-alias-bg-layer-2,#ffffff);border:1px solid var(--dsw-alias-border-l2,#e5e7eb);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.16);padding:14px;display:flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-secondary,#9ca3af)}",
 				".ccg-preview-bubble-body svg{width:80px;height:80px;display:block}",
 				".ccg-preview-bubble-body .ccg-poker-icon{width:80px;height:80px}",
@@ -3489,37 +3527,37 @@ window.__ModuleLoader__.load({
 				/* ── Legacy Step 兼容层（hybrid 宿主；插件自有 DOM，见 README）── */
 				"[data-tf-legacy-step=node]{display:flex;flex-direction:column;min-width:0}",
 				"[data-tf-legacy-step=header] button{display:flex;align-items:center;gap:6px;width:100%;min-width:0;background:none;border:none;padding:0;margin:0;font:inherit;font-size:14px;line-height:24px;color:var(--dsw-alias-label-secondary,#9ca3af);cursor:pointer;text-align:left}",
-				"[data-tf-legacy-step=header] button:hover{color:var(--dsw-alias-label-primary,#1f2328)}",
+				"@media (hover:hover){[data-tf-legacy-step=header] button:hover{color:var(--dsw-alias-label-primary,#1f2328)}}",
 				"[data-tf-legacy-title]{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
-				"[data-tf-legacy-step=member][data-tf-legacy-hidden=true]{display:none}",
-				"@media (prefers-reduced-motion:reduce){[data-tf-legacy-step=member]{display:none!important}}",
-"@keyframes ccg-gear-fade{from{opacity:0}to{opacity:1}}",
+				"@keyframes ccg-gear-fade{from{opacity:0}to{opacity:1}}",
 				"@media (prefers-reduced-motion:reduce){.ccg-gear-overlay{animation:none!important}}",
 				/* 运行中数字动画尊重系统减弱动效设置 */
 				"@media (prefers-reduced-motion:reduce){.ccg-roll-strip{transition:none!important}}"
-			].join("\n");
-			// ⚠️ 这段在 factory 体内**同步执行**（模块加载期，不是 React 生命周期）：异常会
-			// 直接冒出 factory 打断插件激活，而上面承诺的"注入失败最坏 = 无 Turn 栏样式与
-			// 无 Step 皮，官方折叠行为不受任何影响"必须成立 → 每个注入点各自兜异常
-			//（评审 2026-10-13：此前四处 appendChild 全是裸调用）。
-			try { document.head.appendChild(tag); } catch (e) { /* 无 Turn 栏样式，官方折叠不受影响 */ }
-			}
+					].join("\n");
+					// ⚠️ 这段在 factory 体内**同步执行**（模块加载期，不是 React 生命周期）：异常会
+					// 直接冒出 factory 打断插件激活，而上面承诺的"注入失败最坏 = 无 Turn 栏样式与
+					// 无 Step 皮，官方折叠行为不受任何影响"必须成立 → 每个注入点各自兜异常
+					//（评审 2026-10-13：此前四处 appendChild 全是裸调用）。
+					document.head.appendChild(tag);
+					baseStyleEl = tag;
+				}
+			} catch (e) { /* 无 Turn 栏样式，官方折叠不受影响 */ }
 			// 皮肤样式元素：Step 扑克皮（规则不带 body 前缀——总闸是本元素的 disabled）。
 			// 先**重新持有已存在的元素**（热重载/测试重复加载时 head 里已经有一个，绝不能再建
 			// 第二个——否则总闸切的是新元素、页面命中的是旧元素，两边永远不同步）；
 			// 不存在才建。内容按需生成——见下方 ensureSkinCss()。
 			// 与 base 分开判断（评审 2026-10-13 修 L6：此前 base 已存在而 skin 缺失时
 			// skinStyleEl 恒为 null，牌数桥表建不出来、bridge 静默早退，且没有任何提示）。
-			skinStyleEl = document.querySelector('style[data-plugin-css="' + SKIN_CSS_ID + '"]');
-			if (skinStyleEl === null) {
-				try {
+			try {
+				skinStyleEl = document.querySelector('style[data-plugin-css="' + SKIN_CSS_ID + '"]');
+				if (skinStyleEl === null) {
 					var skinTag = document.createElement("style");
 					skinTag.dataset.plugin = "@winteries/dsh-turn-fold";
 					skinTag.dataset.pluginCss = SKIN_CSS_ID;
 					document.head.appendChild(skinTag);
 					skinStyleEl = skinTag;
-				} catch (e) { /* 皮肤元素注入失败：皮失效，官方图标与折叠原样保留 */ }
-			}
+				}
+			} catch (e) { /* 皮肤元素注入失败：皮失效，官方图标与折叠原样保留 */ }
 			// 牌数桥样式元素：必须排在皮肤表之后（逐组覆盖规则与静态端点规则特异性接近，
 			// 靠"后者胜出"接管）；内容由 StepCardRulesBridge 写入，牌数不可得时保持空表
 			// → 静态规则原样生效 = 5 张 fallback。
@@ -3550,6 +3588,7 @@ window.__ModuleLoader__.load({
 				stepFilesStyleEl = filesTag;
 				stepFilesRulesCache = filesTag.textContent;
 			} catch (e) { /* 文件清单表不可用：清单不显示，其余功能原样 */ }
+			setPluginStylesDisabled(false);
 			applyIconStyle();
 		}
 
@@ -3822,11 +3861,15 @@ window.__ModuleLoader__.load({
 			return state.display;
 		}
 		// ---- 回合性能指标（全部来自官方真实数据） ----
+		function finiteNonNeg(v) {
+			return typeof v === "number" && isFinite(v) && v >= 0;
+		}
 		/** 缓存命中率：固定两位小数（如 "66.67"、"99.99"、"100.00"）；无可计费输入返回 null。 */
 		function cacheHitPercent(uncachedInputTokens, cacheReadTokens, cacheWriteTokens) {
+			if (!finiteNonNeg(uncachedInputTokens) || !finiteNonNeg(cacheReadTokens) || !finiteNonNeg(cacheWriteTokens)) return null;
 			var denominator = uncachedInputTokens + cacheReadTokens + cacheWriteTokens;
-			if (denominator === 0) return null;
-			return (cacheReadTokens / denominator * 100).toFixed(2);
+			if (denominator <= 0 || !isFinite(denominator)) return null;
+			return Math.min(100, Math.max(0, cacheReadTokens / denominator * 100)).toFixed(2);
 		}
 		/**
 		 * 从回合定位对象提取计时/状态（官方 TurnLocation 契约）：
@@ -3895,25 +3938,25 @@ window.__ModuleLoader__.load({
 			var u = data.usage;
 			if (u && typeof u === "object") {
 				// 计费输入：官方 wire usage 用 inputTokens；容忍 uncachedInputTokens 命名
-				if (typeof u.inputTokens === "number" && isFinite(u.inputTokens)) acc.input += u.inputTokens;
-				else if (typeof u.uncachedInputTokens === "number" && isFinite(u.uncachedInputTokens)) acc.input += u.uncachedInputTokens;
-				if (typeof u.outputTokens === "number" && isFinite(u.outputTokens)) { acc.output += u.outputTokens; acc.has = true; }
-				if (typeof u.cacheReadTokens === "number" && isFinite(u.cacheReadTokens)) { acc.cacheRead += u.cacheReadTokens; acc.has = true; }
-				if (typeof u.cacheWriteTokens === "number" && isFinite(u.cacheWriteTokens)) { acc.cacheWrite += u.cacheWriteTokens; acc.has = true; }
+				if (finiteNonNeg(u.inputTokens)) { acc.input += u.inputTokens; acc.has = true; }
+				else if (finiteNonNeg(u.uncachedInputTokens)) { acc.input += u.uncachedInputTokens; acc.has = true; }
+				if (finiteNonNeg(u.outputTokens)) { acc.output += u.outputTokens; acc.has = true; }
+				if (finiteNonNeg(u.cacheReadTokens)) { acc.cacheRead += u.cacheReadTokens; acc.has = true; }
+				if (finiteNonNeg(u.cacheWriteTokens)) { acc.cacheWrite += u.cacheWriteTokens; acc.has = true; }
 			}
 			// TTFT 候选（exact 优先，provisional 兜底；step 号最小者生效）
 			var candidate = null, exact = false;
 			var fn = data.finalNode;
 			var timing = fn && fn.timing;
-			if (timing && typeof timing.stepStartTime === "number" && typeof timing.firstTokenTime === "number") {
+			if (timing && finiteNonNeg(timing.stepStartTime) && finiteNonNeg(timing.firstTokenTime)) {
 				candidate = Math.max(0, timing.firstTokenTime - timing.stepStartTime);
 				exact = true;
-			} else if (data.status === "running" && typeof data.time === "number" && data.time > 0
-				&& typeof stepStartMs === "number") {
+			} else if (data.status === "running" && finiteNonNeg(data.time) && data.time > 0
+				&& finiteNonNeg(stepStartMs)) {
 				candidate = Math.max(0, data.time - stepStartMs);
 			}
 			if (candidate !== null) {
-				var stepNum = typeof data.step === "number" ? data.step : -1;
+				var stepNum = typeof data.step === "number" && isFinite(data.step) ? data.step : Infinity;
 				if (stepNum < acc.ttftStep || (stepNum === acc.ttftStep && exact && !acc.ttftExact)) {
 					acc.ttftStep = stepNum;
 					acc.ttft = candidate;
@@ -3922,7 +3965,7 @@ window.__ModuleLoader__.load({
 			}
 			// decode 聚合（官方 assistantStepReading 语义）：只计 settled 且
 			// firstTokenTime 与 outputTokens 齐备的 step——running/缺一项都不进分母
-			if (fn && timing && typeof timing.firstTokenTime === "number" && typeof timing.completedTime === "number") {
+			if (fn && timing && finiteNonNeg(timing.firstTokenTime) && finiteNonNeg(timing.completedTime)) {
 				var out = outputTokensOf(fn.usage);
 				if (out !== null) {
 					acc.decodeMs += Math.max(0, timing.completedTime - timing.firstTokenTime);
@@ -3980,9 +4023,9 @@ window.__ModuleLoader__.load({
 		function computeTurnMetrics(clock, stepDataList, tail, liveNow, durable, sessionId) {
 			if (!clock) return null;
 			var durationMs;
-			if (typeof clock.startMs === "number") {
-				var end = typeof clock.endMs === "number" ? clock.endMs
-					: (clock.status !== "closed" && typeof liveNow === "number" ? liveNow : undefined);
+			if (finiteNonNeg(clock.startMs)) {
+				var end = finiteNonNeg(clock.endMs) ? clock.endMs
+					: (clock.status !== "closed" && finiteNonNeg(liveNow) ? liveNow : undefined);
 				if (typeof end === "number") durationMs = Math.max(0, end - clock.startMs);
 			}
 			var acc = {
@@ -3997,15 +4040,15 @@ window.__ModuleLoader__.load({
 			var billedInput = acc.input + acc.cacheRead + acc.cacheWrite;
 			var hasUsage = acc.has && (billedInput > 0 || acc.output > 0);
 			var tokens, outputTokens, cacheHit;
-			if (tail && tail.tokenUsage && typeof tail.tokenUsage.totalTokens === "number") {
+			if (tail && tail.tokenUsage && finiteNonNeg(tail.tokenUsage.totalTokens)) {
 				// 官方聚合值优先（TurnUsagePanel 同款语义）：totalTokens = 全部 attempt 的
 				// 精确 prompt+output；缓存命中率分母 = prompt 侧总量；cacheRead 缺报时
 				// 回退 step 累加值。
 				tokens = tail.tokenUsage.totalTokens;
-				outputTokens = typeof tail.tokenUsage.outputTokens === "number" ? tail.tokenUsage.outputTokens : undefined;
+				outputTokens = finiteNonNeg(tail.tokenUsage.outputTokens) ? tail.tokenUsage.outputTokens : undefined;
 				var promptSide = outputTokens !== undefined ? tokens - outputTokens : undefined;
-				cacheHit = typeof tail.tokenUsage.cacheReadTokens === "number" && promptSide > 0
-					? (tail.tokenUsage.cacheReadTokens / promptSide * 100).toFixed(2)
+				cacheHit = finiteNonNeg(tail.tokenUsage.cacheReadTokens) && promptSide > 0
+					? Math.min(100, Math.max(0, tail.tokenUsage.cacheReadTokens / promptSide * 100)).toFixed(2)
 					: (hasUsage && billedInput > 0 ? cacheHitPercent(acc.input, acc.cacheRead, acc.cacheWrite) : undefined);
 			} else if (hasUsage) {
 				// 消耗 = 计费输入（uncached + cacheRead + cacheWrite）+ 输出
@@ -4015,18 +4058,19 @@ window.__ModuleLoader__.load({
 			}
 			// decode 证据：durable（官方 projection）优先，客户端 step 聚合兜底
 			var decodeMs = acc.decodeMs, decodeTokens = acc.decodeTokens;
-			if (durable && (durable.decodeMs > 0 || durable.decodeTokens > 0)) {
+			if (durable && finiteNonNeg(durable.decodeMs) && finiteNonNeg(durable.decodeTokens)
+				&& (durable.decodeMs > 0 || durable.decodeTokens > 0)) {
 				decodeMs = durable.decodeMs;
 				decodeTokens = durable.decodeTokens;
 			}
 			// TTFT：durable exact → 客户端 exact → running provisional → 运行时缓存
 			var ttftMs = null;
-			if (durable && typeof durable.ttftMs === "number") ttftMs = durable.ttftMs;
+			if (durable && finiteNonNeg(durable.ttftMs)) ttftMs = durable.ttftMs;
 			else if (acc.ttft !== null) ttftMs = acc.ttft;
 			if (ttftMs === null) ttftMs = readObservedTtft(sessionId, clock.number);
 			else rememberObservedTtft(sessionId, clock.number, ttftMs);
 			// tok/s：官方 decode-speed 语义（与整个 Turn 墙钟时长无关）
-			var tps = decodeMs > 0 ? decodeTokens / (decodeMs / 1000) : undefined;
+			var tps = decodeMs > 0 && isFinite(decodeTokens) ? decodeTokens / (decodeMs / 1000) : undefined;
 			if (durationMs === undefined && tokens === undefined && ttftMs === null && tps === undefined) return null;
 			var result = { durationMs: durationMs, tokens: tokens, outputTokens: outputTokens, tokensPerSecond: tps, cacheHitPercent: cacheHit };
 			if (ttftMs !== null) result.ttftMs = ttftMs;
@@ -4035,7 +4079,8 @@ window.__ModuleLoader__.load({
 
 		/** 耗时格式化：中英文各自的单位写法；>=1 小时 → "x时x分x秒" / "xh xm xs"。 */
 		function formatTurnDuration(ms) {
-			var total = Math.floor(ms / 1000);
+			var safe = typeof ms === "number" && isFinite(ms) && ms >= 0 ? ms : 0;
+			var total = Math.floor(safe / 1000);
 			if (total >= 3600) {
 				var h = Math.floor(total / 3600);
 				var m = Math.floor((total % 3600) / 60);
@@ -4054,7 +4099,7 @@ window.__ModuleLoader__.load({
 		}
 		/** tok/s：>=10 取整，<10 保留一位小数（与官方一致）。 */
 		function formatTokPerSec(tps) {
-			var v = Math.max(0, tps);
+			var v = typeof tps === "number" && isFinite(tps) ? Math.max(0, tps) : 0;
 			return v >= 10 ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
 		}
 		/** token 数千位分组（"12345" → "12,345"；非有限数值原样字符串化）。 */
@@ -4208,30 +4253,34 @@ window.__ModuleLoader__.load({
 		 *  每个下层牌一个 luminance mask：白底默认显示，黑色 occluder 跟随"上层牌"的
 		 *  绝对 transform，把上层覆盖区域从下层牌上扣掉 → 牌身透明（透壁纸）时重叠区
 		 *  也不透出下层轮廓。真实牌与 occluder 用同一套 transform + 过渡 → 动画期间逐帧对齐。 */
-		var POKER_R = (iconConfig && iconConfig.pokerR) || 1.08;  // 圆角半径（真实扑克牌 5:7 比例）
+		function finiteSpinNum(v, fallback) {
+			return typeof v === "number" && isFinite(v) ? v : fallback;
+		}
+		var POKER_R = finiteSpinNum(iconConfig && iconConfig.pokerR, 1.08);  // 圆角半径（真实扑克牌 5:7 比例）
 		var pokerSVGSeq = 0;                     // mask id 唯一性计数器
 		// ---- 回合栏运行中图标：竖直对角线轴旋转卡牌（真实比例 5:7）----
 		// 卡牌绕自身左上→右下对角线轴连续翻转，正面显示花色、背面显示 DeepSeek 鲸鱼 Logo。
 		// scaleX(cosθ) 共轭变换：θ 过 90°/270° 时零宽切面切换正/背面，视觉无跳变。
-		var POKER_SPIN_REST = (iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.restAngle) || 35.5377;   // 竖直对角线轴倾角 ≈ 35.54°
-		var POKER_SPIN_H = (iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.h) || 9.6;
-		var POKER_SPIN_W = POKER_SPIN_H * ((iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.pokerRatio) || 0.7142857142857143);                 // ≈ 6.8571（5:7 比例）
+		var POKER_SPIN_REST = finiteSpinNum(iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.restAngle, 35.5377);   // 竖直对角线轴倾角 ≈ 35.54°
+		var POKER_SPIN_H = finiteSpinNum(iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.h, 9.6);
+		var POKER_SPIN_W = POKER_SPIN_H * finiteSpinNum(iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.pokerRatio, 0.7142857142857143);                 // ≈ 6.8571（5:7 比例）
 		var POKER_SPIN_X = 8 - POKER_SPIN_W / 2;
 		var POKER_SPIN_Y = 8 - POKER_SPIN_H / 2;
-		var POKER_SPIN_R = (iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.r) || 1.296;                                 // 5:7 比例圆角
-		var POKER_SPIN_STROKE = (iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.strokeW) || 0.84;
-		var POKER_SPIN_PIP = (iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.pipScale) || 0.2347826086956522;
+		var POKER_SPIN_R = finiteSpinNum(iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.r, 1.296);                                 // 5:7 比例圆角
+		var POKER_SPIN_STROKE = finiteSpinNum(iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.strokeW, 0.84);
+		var POKER_SPIN_PIP = finiteSpinNum(iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.pipScale, 0.2347826086956522);
 		var POKER_SPIN_LOGO_SCALE = (Math.min(POKER_SPIN_W * 0.72, POKER_SPIN_H * 0.58)) / 24;
 		// 翻牌时序 = 数据源的**语义旋钮**（frames / flipMs）；不再把 73 个关键帧值存进数据源——
 		// 那是生成物，存两份必然漂移（旧 scaleKeys/scaleKeyTimes 就是这种双份，且运行时根本不读）。
-		var POKER_SPIN_FRAMES = (iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.frames) || 72;
-		var POKER_SPIN_FLIP_MS = (iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.flipMs) || 1600;
+		var POKER_SPIN_FRAMES = finiteSpinNum(iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.frames, 72);
+		var POKER_SPIN_FLIP_MS = finiteSpinNum(iconConfig && iconConfig.pokerSpin && iconConfig.pokerSpin.flipMs, 1600);
 		var POKER_SPIN_DUR = (POKER_SPIN_FLIP_MS / 1000) + 's';               // 一次 360° 翻牌
 		var POKER_SPIN_CYCLE_DUR = (POKER_SPIN_FLIP_MS * 4 / 1000) + 's';     // 四花色一整轮（4 次翻牌）
 		/** scaleX(cosθ) 关键帧 = 纯公式：frames 步转一圈（默认 72 步 = 5°/步），1→0→-1→0→1 平滑翻转。
 		 *  六位小数；frames=72 时与旧的字面量表逐字节相同（有守卫锁死这一点）。 */
 		function pokerSpinFrameCsv(frames) {
-			var n = Math.max(2, Math.round(Number(frames) || 72));
+			var raw = Number(frames);
+			var n = isFinite(raw) ? Math.min(3600, Math.max(2, Math.round(raw))) : 72;
 			var scale = [], keys = [];
 			for (var k = 0; k <= n; k++) {
 				scale.push(String(Number(Math.cos(2 * Math.PI * k / n).toFixed(6))) + ' 1');
@@ -4580,13 +4629,13 @@ window.__ModuleLoader__.load({
 			if (last < label.length) {
 				kids.push(react.createElement("span", { key: "t" + textIdx++, className: "ccg-roll-text" }, label.slice(last)));
 			}
-			// 滚动窗口（0-9 数字条）只是视觉装饰：数字段 aria-hidden；
+			// 滚动窗口（0-9 数字条）只是视觉装饰：整段视觉副本 aria-hidden；
 			// 完整最终文案放在 sr-only 文本里，读屏/断言拿到的是最终值。
 			return react.createElement(
 				"span",
 				{ className: "ccg-roll-label" },
 				react.createElement("span", { className: "ccg-sr-only" }, typeof props.srLabel === "string" ? props.srLabel : label),
-				kids
+				react.createElement("span", { "aria-hidden": "true" }, kids)
 			);
 		}
 
@@ -4665,24 +4714,21 @@ window.__ModuleLoader__.load({
 			if (rightKids.length > 0) {
 				kids.push(react.createElement("span", { key: "right", className: "ccg-turn-bar-right" }, rightKids));
 			}
-			// 主区域：closed → button（fold toggle）；running / 不可折叠 → div（静态）。
-			// 不用 disabled 属性——用 data-tf-static（样式回退默认光标）+ aria-disabled，
-			// onClick 只在 canToggle 时挂载，点击天然无效果。
-			var main = react.createElement(running ? "div" : "button", {
+			// 主区域：可折叠 closed → 原生 <button>（Enter/Space 由浏览器原生处理，避免长按空格连发）；
+			// running / 不可折叠 → <div>（静态，不进 Tab 键序、不播报"展开回合"）。
+			var isStatic = running || !canToggle;
+			var main = react.createElement(isStatic ? "div" : "button", {
 				className: "ccg-turn-bar-main",
-				type: running ? undefined : "button",
+				type: isStatic ? undefined : "button",
 				"data-tf-turn-bar": running ? "running" : "closed",
 				"data-tf-running": running ? "true" : undefined,
 				"data-tf-static": !running && !canToggle ? "true" : undefined,
 				"data-open": !running && open ? "true" : undefined,
 				"data-turn-process": props.turnNumber !== undefined ? String(props.turnNumber) : undefined,
 				"aria-disabled": !running && !canToggle ? "true" : undefined,
-				"aria-expanded": !running && canToggle ? open : undefined,
-				"aria-label": running ? undefined : ariaLabel,
-				onClick: canToggle ? onToggle : undefined,
-				onKeyDown: canToggle ? function (e) {
-					if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); }
-				} : undefined
+				"aria-expanded": !isStatic ? open : undefined,
+				"aria-label": isStatic ? undefined : ariaLabel,
+				onClick: !isStatic ? onToggle : undefined
 			}, kids);
 			// 齿轮：独立 <button>（主按钮的兄弟节点），只负责设置面板
 			var gear = react.createElement("button", {
@@ -4933,6 +4979,7 @@ window.__ModuleLoader__.load({
 				function onKeyDown(e) {
 					if (e.key === "Escape") {
 						e.preventDefault();
+						if (typeof e.stopPropagation === "function") e.stopPropagation();
 						setPopupOpen(false, null);
 						return;
 					}
@@ -4944,7 +4991,7 @@ window.__ModuleLoader__.load({
 					var first = focusables[0];
 					var last = focusables[focusables.length - 1];
 					var active = document.activeElement;
-					if (e.shiftKey && (active === first || !overlay.contains(active))) {
+					if (e.shiftKey && (active === first || active === dialogRef.current || !overlay.contains(active))) {
 						e.preventDefault(); last.focus();
 					} else if (!e.shiftKey && (active === last || !overlay.contains(active))) {
 						e.preventDefault(); first.focus();
@@ -4971,8 +5018,7 @@ window.__ModuleLoader__.load({
 			}
 			return react.createElement("div", {
 				className: "ccg-gear-overlay",
-				onClick: function (e) { if (e.target === e.currentTarget) setPopupOpen(false, null); },
-				onKeyDown: function (e) { if (e.key === "Escape") { e.preventDefault(); setPopupOpen(false, null); } }
+				onClick: function (e) { if (e.target === e.currentTarget) setPopupOpen(false, null); }
 			},
 				react.createElement("div", {
 					ref: dialogRef,
@@ -5031,9 +5077,12 @@ window.__ModuleLoader__.load({
 			//    useChat 无条件调用（hooks 顺序安全；turn 未定位时 selector 返回 null）。
 			var useChat = props.useChat;
 			var number = clock ? clock.number : undefined;
+			var stepsSourceSelector = react.useMemo(function () {
+				return selectTurnNodeSource(number, "assistant-step");
+			}, [number]);
 			var stepsSource = null;
 			if (useChat) {
-				stepsSource = useChat(selectTurnNodeSource(number, "assistant-step"));
+				stepsSource = useChat(stepsSourceSelector);
 			}
 			// ③ durable per-turn 指标：插件自己注册的官方 projection（host 侧按落盘事件
 			//    折叠，经 projection wire 推给客户端）。这是 reload / 历史会话下 TTFT 与
@@ -5043,8 +5092,11 @@ window.__ModuleLoader__.load({
 			//    旧宿主 / projection 未注册 → undefined → 自动回落到客户端 step 数据。
 			//    订阅面 = 本回合的那一条记录（具名 selector，不订阅整表）。
 			var useProjection = props.useProjection;
+			var durableSelector = react.useMemo(function () {
+				return selectDurableTurnMetrics(number);
+			}, [number]);
 			var durableTurn = typeof useProjection === "function"
-				? useProjection("turnFoldMetrics", selectDurableTurnMetrics(number))
+				? useProjection("turnFoldMetrics", durableSelector)
 				: undefined;
 			var stepDataList = useSyncExternalStore(
 				stepsSource && typeof stepsSource.subscribe === "function" ? stepsSource.subscribe : subscribeNothing,
@@ -5228,7 +5280,8 @@ window.__ModuleLoader__.load({
 			return function (metrics) {
 				if (turn === undefined) return undefined;
 				var turns = metrics && metrics.turns;
-				return turns ? turns[String(turn)] : undefined;
+				var key = String(turn);
+				return turns && Object.prototype.hasOwnProperty.call(turns, key) ? turns[key] : undefined;
 			};
 		}
 		/** uSES 空源兜底（stepsSource 缺失时恒 undefined，不订阅任何东西）。 */
@@ -5391,7 +5444,12 @@ window.__ModuleLoader__.load({
 		 *  微任务批与官方 slots.subscribe 同语义（事件驱动，无定时器/轮询）。 */
 		var deferredTurnFoldDisposer = null;
 		var deferredTurnFoldScheduled = false;
+		var deferredTurnFoldToken = null;
 		function stopDeferredTurnFoldResolution() {
+			if (deferredTurnFoldToken) {
+				deferredTurnFoldToken.cancelled = true;
+				deferredTurnFoldToken = null;
+			}
 			if (deferredTurnFoldDisposer) {
 				try { deferredTurnFoldDisposer(); } catch (e) { /* 单个注销失败不阻塞 */ }
 				deferredTurnFoldDisposer = null;
@@ -5424,19 +5482,23 @@ window.__ModuleLoader__.load({
 			if (deferredTurnFoldDisposer) return;   // 幂等（StrictMode/重复 apply）
 			var ctx = legacyStepContextRef;
 			if (!ctx || typeof ctx.on !== "function") return;   // 事件通道不可用 → 保持 unknown（FAIL OPEN：零注册）
+			var token = { cancelled: false };
+			deferredTurnFoldToken = token;
 			var scheduled = false;
 			var check = function () {
 				scheduled = false;
+				if (token.cancelled) return;   // 卸载/已停止后投递的微任务不得再注册任何东西
 				deferredTurnFoldScheduled = false;
 				try { resolveDeferredTurnFold(slotsSvc); } catch (e) { /* 定论失败保持等待，不影响宿主 */ }
 			};
-			deferredTurnFoldDisposer = ctx.on("slots/changed", guardedHostListener("deferred-turn-fold", function (key) {
-				if (key !== "conversation.chat.node" || deferredTurnFoldDisposer === null) return;
+			var disposed = ctx.on("slots/changed", guardedHostListener("deferred-turn-fold", function (key) {
+				if (key !== "conversation.chat.node" || deferredTurnFoldDisposer === null || token.cancelled) return;
 				if (scheduled) return;
 				scheduled = true;
 				deferredTurnFoldScheduled = true;
 				Promise.resolve().then(check);   // 等同一同步突变批（声明 + 官方 inject 回调注册）全部落地
 			}));
+			deferredTurnFoldDisposer = typeof disposed === "function" ? disposed : null;
 			// 同步首查：声明可能已经发生（apply 与官方 apply 的间隔内）。
 			check();
 		}
@@ -5479,9 +5541,7 @@ window.__ModuleLoader__.load({
 			} catch (e) { /* 诊断失败不影响运行 */ }
 		}
 		/** 定论行：mode 的三个组成 feature（turnFold/stepFold/metrics）全部定论后才输出
-		 *  （每个有效变化最多一次，不逐 Turn 刷）。
-		 *  turn=legacy 的宿主现代渲染器不注册、runtime probe 不会跑 → mode 由 turnFold
-		 *  单独定论（此时 step/metrics 仍如实显示 unknown）。 */
+		 *  （每个有效变化最多一次，不逐 Turn 刷）。 */
 		function reportResolvedHostMode() {
 			var s = hostCapabilityState;
 			// 最终结论只在三个 mode 组成 feature 全部定论后输出（0.1.1 上 step/metrics 由
@@ -5566,6 +5626,8 @@ window.__ModuleLoader__.load({
 		// 永久停在 PENDING —— 0.1.7 的 assertEntriesActive 把 pending 条目当启动失败。
 		exports.inject = ["slots"];
 		exports.apply = function (ctx) {
+			// 重装/激活时恢复本插件托管的样式表（卸载 disposer 会全部置 disabled）。
+			setPluginStylesDisabled(false);
 			// Step 皮总闸：皮肤样式元素的 disabled（幂等；模块初始化时已同步过一次，
 			// 此处兜底宿主时序）。不写 document.body attribute——官方实践禁止组件外 DOM 写入。
 			applyIconStyle();
@@ -5606,6 +5668,10 @@ window.__ModuleLoader__.load({
 				stopDeferredTurnFoldResolution();
 				stopLegacyTurnBootstrap();
 				disposeLegacyStepEngine();
+				legacyStepContextRef = null;
+				legacyStepSlotsRef = null;
+				// 卸载零残留：停用本插件注入到 head 的全部样式表，避免继续影响官方 Step Header。
+				setPluginStylesDisabled(true);
 			};
 		};
 

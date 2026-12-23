@@ -406,7 +406,7 @@ describe('Step Poker Running Animation（官方 shimmer 双契约）', () => {
   function tiltedRuleOf(skin) {
     const line = skin
       .split('\n')
-      .find((l) => l.includes(':has([data-shimmer="true"]) [data-process-activity][aria-expanded="true"] [data-step-process-icon]::before{') && l.includes('-webkit-mask-image:url("data:image/svg+xml'))
+      .find((l) => l.includes('[data-process-activity][aria-expanded="true"]:has([data-shimmer="true"]) [data-step-process-icon]::before{') && l.includes('-webkit-mask-image:url("data:image/svg+xml'))
     assert.ok(line, '展开态倾斜规则缺失（运行中 + aria-expanded=true）')
     return line
   }
@@ -441,13 +441,15 @@ describe('Step Poker Running Animation（官方 shimmer 双契约）', () => {
     assert.ok(at > 0, 'running 选择器缺少卡牌渲染位后缀：' + sel)
     return sel.slice(0, at)
   }
-  // 构造官方 running DOM 最小结构：[data-step-process] > [data-step-process-icon] + shimmer 标题
+  // 构造官方 running DOM 最小结构：[data-step-process] > button[data-process-activity] > icon + shimmer
   function stepDom(shimmer) {
     const host = document.createElement('div')
     host.setAttribute('data-step-process', '')
+    const btn = document.createElement('button')
+    btn.setAttribute('data-process-activity', 'thinking')
     const icon = document.createElement('span')
     icon.setAttribute('data-step-process-icon', '')
-    host.appendChild(icon)
+    btn.appendChild(icon)
     const title = document.createElement('span')
     if (shimmer === '0.1.7') title.setAttribute('data-text-shimmer', 'true')
     else if (shimmer === '0.2.0') title.setAttribute('data-shimmer', 'true')
@@ -455,19 +457,20 @@ describe('Step Poker Running Animation（官方 shimmer 双契约）', () => {
       title.setAttribute('data-text-shimmer', 'true')
       title.setAttribute('data-shimmer', 'true')
     }
-    host.appendChild(title)
+    btn.appendChild(title)
+    host.appendChild(btn)
     document.body.appendChild(host)
-    return { host, icon, cleanup: () => host.remove() }
+    return { host: btn, root: host, icon, cleanup: () => host.remove() }
   }
 
   it('双契约 running 规则存在：0.1.7 data-text-shimmer 与 0.2.0+ data-shimmer 都在（单一卡牌位 ::before）', () => {
     const skin = skinEl().textContent
     assert.ok(
-      skin.includes('[data-step-process]:has([data-text-shimmer="true"]) [data-step-process-icon]::before'),
+      skin.includes('[data-step-process] [data-process-activity]:has([data-text-shimmer="true"]) [data-step-process-icon]::before'),
       '0.1.7 官方契约（data-text-shimmer）的 running 选择器缺失',
     )
     assert.ok(
-      skin.includes('[data-step-process]:has([data-shimmer="true"]) [data-step-process-icon]::before'),
+      skin.includes('[data-step-process] [data-process-activity]:has([data-shimmer="true"]) [data-step-process-icon]::before'),
       '0.2.0+ 官方契约（data-shimmer）的 running 选择器缺失',
     )
     // Step 侧只有一个卡牌渲染位：正/背面在同一 SVG 内按 6.4s 窗口切换，不得出现第二个伪元素
@@ -530,7 +533,7 @@ describe('Step Poker Running Animation（官方 shimmer 双契约）', () => {
       assert.equal(runningSelectorsOf(skin).length, 2, '收起态 running 规则应同时覆盖两个官方 shimmer 契约')
       // 展开态（倾斜覆盖）规则：恰好一条，双契约两个选择器
       assert.equal(tiltedSelectorsOf(skin).length, 2, '展开态倾斜规则应同时覆盖两个官方 shimmer 契约')
-      const maskRules = skin.split('\n').filter((l) => l.includes(':has([data-shimmer="true"]) [data-step-process-icon]::before') && l.includes('mask-image:url("data:image/svg+xml'))
+      const maskRules = skin.split('\n').filter((l) => l.includes(':has([data-shimmer="true"]) [data-step-process-icon]::before') && !l.includes('[aria-expanded="true"]') && l.includes('mask-image:url("data:image/svg+xml'))
       assert.equal(maskRules.length, 1, '收起态轮换 mask 规则必须恰好一条')
       // 旋转组只出现在展开态那一份 URI 里（webkit + 标准两条声明 = 2 次）
       assert.equal((skin.match(/tf-step-flat-rotation/g) || []).length, 2, '倾斜 SVG 只应出现在展开态规则（webkit + 标准两条 mask-image 声明）')
@@ -594,7 +597,18 @@ describe('Step Poker Running Animation（官方 shimmer 双契约）', () => {
       // 收起：基础（正立）规则命中；倾斜规则不命中
       const flatSel = runningSelectorsOf(skin).find((s) => s.includes('[data-shimmer="true"]') && !s.includes('data-text-shimmer'))
       assert.ok(flatSel, '收起态 running 选择器缺失')
-      assert.ok(host.matches(hostSelectorOf(flatSel)), '收起态应命中正立 running 规则')
+      assert.ok(btn.matches(hostSelectorOf(flatSel)), '收起态应命中正立 running 规则')
+      // 展开正文里的子节点带 shimmer 不得误命中组头按钮
+      const body = document.createElement('div')
+      body.setAttribute('data-step-process-body', '')
+      const childShimmer = document.createElement('span')
+      childShimmer.setAttribute('data-shimmer', 'true')
+      body.appendChild(childShimmer)
+      host.appendChild(body)
+      title.removeAttribute('data-shimmer')
+      assert.ok(!btn.matches(hostSelectorOf(flatSel)), 'body 内子节点的 shimmer 不得误命中组头')
+      title.setAttribute('data-shimmer', 'true')
+      body.remove()
       // 倾斜选择器的主体是组头按钮（不是组根）——matches 的主体必须对上
       for (const sel of tiltedSelectorsOf(skin)) {
         assert.ok(!btn.matches(hostSelectorOf(sel)), '收起态不得命中倾斜规则：' + sel)
@@ -605,7 +619,7 @@ describe('Step Poker Running Animation（官方 shimmer 双契约）', () => {
       assert.ok(tiltSel, '展开态倾斜选择器缺失')
       assert.ok(btn.matches(hostSelectorOf(tiltSel)), '展开态应命中倾斜规则')
       // 两个契约都要带 aria-expanded 展开条件（0.1.7 / 0.2.0+ 都不能漏）
-      assert.ok(tiltedRuleOf(skin).includes('[data-text-shimmer="true"]) [data-process-activity][aria-expanded="true"]'), '0.1.7 契约的展开态选择器缺失')
+      assert.ok(tiltedRuleOf(skin).includes('[data-process-activity][aria-expanded="true"]:has([data-text-shimmer="true"])'), '0.1.7 契约的展开态选择器缺失')
       // 倾斜规则必须排在基础规则之后（同特异性时后者胜；实际特异性也更高）
       const rules = skin.split('\n')
       const flatAt = rules.findIndex((l) => l === runningRuleOf(skin))
@@ -750,7 +764,7 @@ describe('Step Poker Running Animation（官方 shimmer 双契约）', () => {
     assert.ok(line, 'reduced-motion 的静态回退规则缺失')
     assert.ok(line.includes('[data-text-shimmer="true"]') && line.includes('[data-shimmer="true"]'), 'reduced-motion 必须覆盖双契约')
     assert.ok(line.includes('[data-step-process-icon]::before'), 'reduced-motion 必须覆盖卡牌位')
-    assert.ok(line.includes('[data-process-activity][aria-expanded="true"] [data-step-process-icon]::before'), 'reduced-motion 必须同时覆盖展开态倾斜规则（否则倾斜 SVG 会盖过静态回落）')
+    assert.ok(line.includes('[data-process-activity][aria-expanded="true"]:has([data-shimmer="true"]) [data-step-process-icon]::before'), 'reduced-motion 必须同时覆盖展开态倾斜规则（否则倾斜 SVG 会盖过静态回落）')
     const declaration = line.slice(line.indexOf('{') + 1)
     assert.ok(declaration.includes('-webkit-mask-image:var(--tf-suit)') && declaration.includes('mask-size:9.62px 13.05px'), 'reduced-motion 必须把 mask 换回静态花色牌（外缘与 Turn 牌一致）')
   })

@@ -343,13 +343,14 @@ describe('iconStyle D：native 体积门控与图标包兜底', () => {
 
     // native 下即使规则生成，也不写逐组牌面资产（最多 10 个变体、合计约 2.9 MB）
     const set = fresh.completedFaceSetFor(5, 'spade')
+    const setElId = fresh.STEP_FACE_CSS_ID + '-' + String(set.key).replace(/[^a-zA-Z0-9_-]/g, '-')
     fresh.ensureCompletedFaceSetCss(set)
-    assert.equal(styleEl(win, fresh.STEP_FACE_CSS_ID + '-' + set.id), null, 'native 下不写变体资产')
+    assert.equal(styleEl(win, setElId), null, 'native 下不写变体资产')
 
     fresh.setIconStyle('poker')
     assert.ok(skin.textContent.includes('[data-step-process-icon]'), '切回 poker：皮肤 CSS 惰性生成')
     assert.equal(skin.disabled, false, '切回 poker：总闸打开')
-    assert.ok(styleEl(win, fresh.STEP_FACE_CSS_ID + '-' + set.id), '切回 poker：applyIconStyle 一次性补齐变体资产')
+    assert.ok(styleEl(win, setElId), '切回 poker：applyIconStyle 一次性补齐变体资产')
 
     fresh.setIconStyle('native')
     fresh.setIconStyle('poker')

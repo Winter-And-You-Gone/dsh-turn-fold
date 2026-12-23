@@ -65,9 +65,10 @@ const timerRunning = () => T.isVisualTokenTimerRunning()
 function readVisualLabel(rootEl) {
   const labelRoot = rootEl.querySelector('.ccg-roll-label')
   if (!labelRoot) return rootEl.querySelector('.ccg-turn-bar-label').textContent
+  const visualRoot = [...labelRoot.children].find((c) => !c.classList.contains('ccg-sr-only'))
+  if (!visualRoot) return ''
   let out = ''
-  for (const child of labelRoot.children) {
-    if (child.classList.contains('ccg-sr-only')) continue
+  for (const child of visualRoot.children) {
     if (child.classList.contains('ccg-roll-num')) {
       for (const piece of child.children) {
         if (piece.classList.contains('ccg-roll-cell')) out += piece.getAttribute('data-digit')

@@ -50,6 +50,14 @@ function clickMain() {
   })
 }
 
+function clickStatic() {
+  const el = container.querySelector('div.ccg-turn-bar-main')
+  assert.ok(el, '期望存在静态 Turn 栏')
+  act(() => {
+    el.dispatchEvent(new sharedWindow.MouseEvent('click', { bubbles: true }))
+  })
+}
+
 function barLabel() {
   const el = container.querySelector('.ccg-turn-bar-label')
   return el ? el.textContent : ''
@@ -162,14 +170,15 @@ describe('Turn renderer：closed 相（折叠语义全部来自官方 turnProces
 
   it('foldable=false（Verbose 官方语义）→ 静态栏 + open 视觉=true + Poker 扇形 + 无 setOpen', () => {
     renderView(closedProps({ foldable: false }))
-    const bar = container.querySelector('button.ccg-turn-bar-main')
+    const bar = container.querySelector('div.ccg-turn-bar-main')
     assert.equal(bar.getAttribute('data-tf-static'), 'true')
     assert.equal(bar.getAttribute('aria-expanded'), null)
+    assert.equal(bar.getAttribute('aria-label'), null)
     assert.equal(bar.getAttribute('data-open'), 'true', '官方 open=!foldable||open → 展开视觉')
     // Poker 扇形：layout effect 写入的 transform 含 rotate（牌堆只有纯 translate）
     const motion = [...container.querySelectorAll('.ccg-poker-motion')].map((m) => m.getAttribute('transform'))
     assert.ok(motion.some((t) => (t || '').includes('rotate')), 'Poker 呈扇形：' + JSON.stringify(motion))
-    clickMain()
+    clickStatic()
     assert.deepEqual(setOpenCalls, [])
   })
 
@@ -180,10 +189,10 @@ describe('Turn renderer：closed 相（折叠语义全部来自官方 turnProces
       useTurnData: makeUseTurnData({}),
       useChat: makeUseChat(makeStepsSource([usageStepData])),
     })
-    let bar = container.querySelector('button.ccg-turn-bar-main')
+    let bar = container.querySelector('div.ccg-turn-bar-main')
     assert.equal(bar.getAttribute('data-tf-static'), 'true')
     assert.equal(barStatus(), '已停止')
-    clickMain()
+    clickStatic()
     assert.deepEqual(setOpenCalls, [])
 
     // DSH 0.2.1：interrupted 与 aborted 同为停止语义（官方 message.stopped）
@@ -193,10 +202,10 @@ describe('Turn renderer：closed 相（折叠语义全部来自官方 turnProces
       useTurnData: makeUseTurnData({}),
       useChat: makeUseChat(makeStepsSource([usageStepData])),
     })
-    bar = container.querySelector('button.ccg-turn-bar-main')
+    bar = container.querySelector('div.ccg-turn-bar-main')
     assert.equal(bar.getAttribute('data-tf-static'), 'true')
     assert.equal(barStatus(), '已停止')
-    clickMain()
+    clickStatic()
     assert.deepEqual(setOpenCalls, [])
 
     renderView({
@@ -205,7 +214,7 @@ describe('Turn renderer：closed 相（折叠语义全部来自官方 turnProces
       useTurnData: makeUseTurnData({}),
       useChat: makeUseChat(makeStepsSource([usageStepData])),
     })
-    bar = container.querySelector('button.ccg-turn-bar-main')
+    bar = container.querySelector('div.ccg-turn-bar-main')
     assert.equal(barStatus(), '运行失败')
     assert.ok(container.querySelector('.ccg-turn-status-failed'), '失败状态词标红')
   })
@@ -558,12 +567,12 @@ describe('Turn owner 契约演进：旧 modern owner（无 hasContent 字段）'
   })
   it('C: 旧 owner foldable=false → 静态栏 + data-open=true，点击不调 setOpen', () => {
     renderView(closedProps({ omitHasContent: true, foldable: false }))
-    const bar = container.querySelector('button.ccg-turn-bar-main')
+    const bar = container.querySelector('div.ccg-turn-bar-main')
     assert.ok(bar, 'Verbose 语义静态栏')
     assert.equal(bar.getAttribute('data-tf-static'), 'true')
     assert.equal(bar.getAttribute('aria-expanded'), null)
     assert.equal(bar.getAttribute('data-open'), 'true', '官方 open=!foldable||open → 展开视觉')
-    clickMain()
+    clickStatic()
     assert.deepEqual(setOpenCalls, [], 'foldable=false 不得调 setOpen')
   })
   it('F: 旧 owner + aborted/interrupted/error → alwaysOpen 优先，仍不可折叠', () => {
@@ -575,10 +584,10 @@ describe('Turn owner 契约演进：旧 modern owner（无 hasContent 字段）'
         useTurnData: makeUseTurnData({}),
         useChat: makeUseChat(steps, 13),
       })
-      const bar = container.querySelector('button.ccg-turn-bar-main')
+      const bar = container.querySelector('div.ccg-turn-bar-main')
       assert.ok(bar, reason + ' 静态栏')
       assert.equal(bar.getAttribute('data-tf-static'), 'true', reason + ' 不可折叠')
-      clickMain()
+      clickStatic()
       assert.deepEqual(setOpenCalls, [], reason + ' 不得调 setOpen')
     }
   })

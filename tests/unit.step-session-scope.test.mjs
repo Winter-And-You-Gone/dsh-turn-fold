@@ -391,7 +391,7 @@ describe('Session 作用域 K：tree-only 多会话安全降级', () => {
     assert.equal(cardRulesCss(), '', '降级在场')
     assert.equal(T.getCompletedStepFaceCount('solo-A'), 1, '分配保留')
     assert.ok(T.completedFaceSets.has('3:spade'), 'completedFaceSets 保留')
-    const assetEl = sharedDocument.querySelector('style[data-plugin-css="' + T.STEP_FACE_CSS_ID + '-' + setA.id + '"]')
+    const assetEl = sharedDocument.querySelector('style[data-plugin-css="' + T.STEP_FACE_CSS_ID + '-' + String(setA.key).replace(/[^a-zA-Z0-9_-]/g, '-') + '"]')
     assert.ok(assetEl, '变体样式元素保留（不重复注入、不清除）')
   })
   it('K5 降级时 running 平面旋转轮换不受影响（基础皮肤表原样）', async () => {

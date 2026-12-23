@@ -180,4 +180,27 @@ describe('Round11：bundle 装载时序的 turnFold 延迟定论', () => {
     dispose()
     assert.equal(slots.listenerCount(), 0, 'dispose 后不留监听器（teardown 在未安装时曾提前返回）')
   })
+
+  it('R9 卸载后已投递的延迟定论微任务不得再注册任何条目，且插件样式表被停用', async () => {
+    const slots = makeScopedSlots({ declared: false, entries: [] })
+    const dispose = T.exports.apply(makeCtx(slots))
+    const countBefore = slots.state.entries.length
+    // 先触发 slots/changed（排队微任务），在微任务执行前立即 dispose
+    slots.state.spec = { kind: 'keyed', scope: 'session' }
+    slots.state.entries = [{ options: { key: 'turn-process', priority: 0 }, component: () => null }]
+    const afterSeed = slots.state.entries.length
+    slots.emit('conversation.chat.node')
+    dispose()
+    await Promise.resolve()
+    assert.equal(slots.state.entries.length, afterSeed, '已 dispose 后微任务不得再注册')
+    assert.ok(afterSeed >= countBefore)
+    assert.equal(T.getDeferredTurnFoldResolutionState().pending, false)
+    const styles = [...document.querySelectorAll('style[data-plugin="@winteries/dsh-turn-fold"]')]
+    assert.ok(styles.length > 0 && styles.every((s) => s.disabled === true), '卸载后插件样式表必须全部 disabled')
+    // 恢复后续测试共享 jsdom 环境（模拟重新 apply）
+    T.applyIconStyle()
+    for (const s of styles) {
+      if (s.dataset.pluginCss !== T.SKIN_CSS_ID && s.dataset.pluginCss !== T.STEP_CARD_CSS_ID) s.disabled = false
+    }
+  })
 })

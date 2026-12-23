@@ -169,7 +169,7 @@ describe('齿轮与折叠互不误触（兄弟按钮结构）', () => {
       useTurnData: makeUseTurnData({}),
       useChat: makeUseChat(makeStepsSource([usageStep])),
     })
-    const bar = container.querySelector('button.ccg-turn-bar-main')
+    const bar = container.querySelector('div.ccg-turn-bar-main')
     act(() => {
       bar.dispatchEvent(new sharedWindow.MouseEvent('click', { bubbles: true }))
     })

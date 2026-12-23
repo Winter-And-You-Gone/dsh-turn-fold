@@ -207,9 +207,12 @@ describe('兼容架构 C：会话作用域 selector（完整 host 逐支生成�
       const group = sharedDocument.createElement('div')
       group.setAttribute('data-step-process', '')
       group.setAttribute('data-chat-group-key', '["process","same",null]')
+      const button = sharedDocument.createElement('button')
+      button.setAttribute('data-process-activity', 'edit')
       const icon = sharedDocument.createElement('span')
       icon.setAttribute('data-step-process-icon', '')
-      group.appendChild(icon)
+      button.appendChild(icon)
+      group.appendChild(button)
       parent.appendChild(group)
       return icon
     }

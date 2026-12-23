@@ -117,7 +117,7 @@
   **布局变化**——每个新的 `(count, topFace)` 变体都会**追加**一个 220~390 KB 的 `<style>`
   （实测：3 张 ≈218~235 KB、5 张 ≈378 KB，10 个变体 ≈3 MB），且只写一次、**永不重写**；
   此外逐组规则表（`style-step-cards` / `style-step-files`）在内容变化时整表重写。
-  （2026-10-13 起 `iconStyle = native` 不再生成这些资产与皮肤表，见上文体积门控；
+  （2026-10-13 起 `iconStyle = native` 不再生成这些资产与皮肤表，见 [POKER-SKIN.md](POKER-SKIN.md)；
   但 poker 模式下的体量不变，这条线索照旧成立。）
 - **指标读取面（只读官方数据，不重算折叠成员）**：`node.location.turn`
   （`TurnLocation`：start/end/status/reason/steps）+ turn data store（`get('turn-tail')`
@@ -148,13 +148,14 @@
 ## 注意事项
 
 - 兼容性目标：**DSH 0.1.7-rc.1 / 0.1.7-rc.2 / 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.2-rc.1 /
-  0.2.2-rc.2 / 0.2.2-rc.3 的
+  0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.2 的
   `conversation.chat.node` + `turn-process` owner state 契约**（前三个 LIVE-HOST VERIFIED，
   0.2.1-rc.2 为 CONTRACT-VERIFIED + LOAD/APPLY VERIFIED，0.2.1-rc.3 为 CONTRACT-VERIFIED，
   0.2.2-rc.1 为 CONTRACT-VERIFIED + LOAD/APPLY VERIFIED（Turn Bar 接管待真实模型会话验收），
   0.2.2-rc.2 / 0.2.2-rc.3 为 CONTRACT-VERIFIED（rc.2 叠加式新增 + `context` 词表项已消化，
-  rc.3 仅版本号 bump），
-  见上文能力矩阵）。
+  rc.3 仅版本号 bump），0.3.0-rc.2 为 CONTRACT-VERIFIED（release commit `3c8592f541`；
+  React 19 外部共享、presentation 改 slot 注入、`sessionProjections.register` 返回 thenable 已消化），
+  见 [COMPATIBILITY.md](COMPATIBILITY.md) 能力矩阵）。
   0.1.7-rc.1 起官方才提供完整契约面（`TurnProcessOwnerProps`、
   `useTurnData` reactive hook、`ChatNodeStore.turnDataSource`——已核对 rc.1 源码）；
   **更早版本不再声明兼容**——
@@ -167,14 +168,14 @@
   拦下确定不满足的版本（现在只有低于 0.1.7-rc.1 的宿主会被拦）。
   **DSH 0.2.1 起宿主自己也会执行该字段**（`app-boot` 的 plugin-compatibility 预检）：
   仅下限的区间对任何未来版本都满足 → bundle 永远通过预检被加载；未验证版本上的不兼容由
-  **崩溃隔离**兜底（四层机制见上文 2026-10-25 政策注记）：探测不过 → 零注册（FAIL OPEN）；
+  **崩溃隔离**兜底（四层机制见 [COMPATIBILITY.md](COMPATIBILITY.md) 2026-10-25 政策注记）：探测不过 → 零注册（FAIL OPEN）；
   渲染崩溃 → 官方 SlotErrorBoundary 单条目占位；激活失败 → app-boot 逐条目隔离，宿主照常
   启动。契约核对在每次 DSH 升级后照常进行（版本矩阵 = 已验证基线证据表），但**不再作为
   加载门控**——适配节奏从"必须发版"降为"最好核实"。
 - **集成依赖清单**（DSH 升级时对照排查；已按 0.1.7-rc.2 `787b746b80` ↔ 0.2.0-rc.2
   `c1b47e41fc` ↔ 0.2.1-rc.2 `d1b9c04067` ↔ 0.2.1-rc.3 `1f81c047fc` ↔ 0.2.2-rc.1 `66491b05e3`
-  ↔ 0.2.2-rc.2 `ddac96760b` ↔ 0.2.2-rc.3 `38a6a5c965`
-  逐契约 diff 审计：Public/stable 契约在七个 release 间保持不变；0.2.1 只新增 `interrupted`
+  ↔ 0.2.2-rc.2 `ddac96760b` ↔ 0.2.2-rc.3 `38a6a5c965` ↔ 0.3.0-rc.2 `3c8592f541`
+  逐契约 diff 审计：Public/stable 契约在八个 release 间保持不变；0.2.1 只新增 `interrupted`
   停止语义、group-tree 分组位置与 `engines.dsh` 强制检查，rc.3 仅抬版本号与 `engines.dsh` 上限，
   0.2.2 只新增 `conversation.chat.text-interaction` / `conversation.chat.user.before` slot、
   package-asset 路由与 `foldedReplies` 设置，并移除 `ChatNodeOwnerProps.fileMentions` /
@@ -183,6 +184,9 @@
   `conversation.hero.frame` 包裹层 / composer 粘贴路由 / `sessionHeader` 菜单，并把
   ProcessActivity 词表扩了 `context`（全-Context 组；插件花色映射已补 context→spade），
   0.2.2-rc.3 仅各 package.json 版本号 bump，
+  0.3.0-rc.2 把 presentation 策略改为 slot 注入（插件不注入 `hooks.presentation`）、
+  React 升至 19.3（仍由 `PLATFORM_MODULES` 提供宿主唯一实例）、`TextShimmer` 迁至 `src/client/`，
+  并让 `sessionProjections.register` 返回 thenable（宿主半边已在 `index.js` 接住 reject），
   均已被插件消化或属于宿主行为）：
   - **Cordis activation**：`exports.inject = ["slots"]` + `ctx.inject(["slots"], …)`
     （客户端 slots 服务与 keyed slot 注册语义，官方 `boot-client` 未变）；

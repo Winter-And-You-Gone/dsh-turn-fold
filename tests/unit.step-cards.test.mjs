@@ -397,8 +397,8 @@ describe('Step 牌数 E：只读视觉桥', () => {
     sharedDocument.body.appendChild(host)
     try {
       const hostSel = (sel) => sel.slice(0, sel.lastIndexOf(' [data-step-process-icon]::'))
-      // 牌堆规则挂在组根（含 whole-group shimmer 排除），扇形规则挂在官方 header 按钮上
-      const target = (sel) => (sel.includes('[data-process-activity]') ? button : host)
+      // 牌堆与扇形规则的 shimmer 宿主统一挂在官方 header 按钮上
+      const target = () => button
       assert.ok(target(selectors[0]).matches(hostSel(selectors[0])), '收起态应命中 3 张牌堆规则')
       assert.ok(!target(selectors[1]).matches(hostSel(selectors[1])), '收起态不得命中扇形规则')
       button.setAttribute('aria-expanded', 'true')
@@ -527,7 +527,7 @@ describe('Step 牌数 F：零回归', () => {
     const css = skinCss()
     const running = css.split('\n').find((l) => l.includes(':has([data-shimmer="true"]) [data-step-process-icon]::before{') && l.includes('-webkit-mask-image:url("data:image/svg+xml'))
     assert.ok(running, 'running 轮换规则缺失')
-    const tilted = css.split('\n').find((l) => l.includes(':has([data-shimmer="true"]) [data-process-activity][aria-expanded="true"] [data-step-process-icon]::before{') && l.includes('-webkit-mask-image:url("data:image/svg+xml'))
+    const tilted = css.split('\n').find((l) => l.includes('[data-process-activity][aria-expanded="true"]:has([data-shimmer="true"]) [data-step-process-icon]::before{') && l.includes('-webkit-mask-image:url("data:image/svg+xml'))
     assert.ok(tilted, '展开态倾斜规则缺失')
     const svgOf = (rule) => decodeURIComponent(
       rule.match(/-webkit-mask-image:url\("(data:image\/svg\+xml,[^"]+)"\)/)[1].slice('data:image/svg+xml,'.length))

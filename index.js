@@ -109,15 +109,22 @@ function isTokenDeltaChunk(chunk) {
 function firstRunMemberTime(run, predicate) {
   const fragments = run.type === 'tool-call-chunks' ? run.args : run.texts
   if (!Array.isArray(fragments) || !Array.isArray(run.dt)) return undefined
+  if (typeof run.time0 !== 'number' || !Number.isFinite(run.time0)) return undefined
   let time = run.time0
   for (let index = 0; index < fragments.length; index += 1) {
-    if (index > 0) time += run.dt[index - 1]
+    if (index > 0) {
+      const delta = run.dt[index - 1]
+      if (typeof delta !== 'number' || !Number.isFinite(delta)) return undefined
+      time += delta
+    }
     if (predicate(fragments[index])) return time
   }
   return undefined
 }
 function runFirstTokenTime(run) {
-  if (run.type === 'tool-call-chunks' && run.name !== undefined) return run.time0
+  if (run.type === 'tool-call-chunks' && run.name !== undefined) {
+    return typeof run.time0 === 'number' && Number.isFinite(run.time0) ? run.time0 : undefined
+  }
   return firstRunMemberTime(run, fragment => fragment !== '')
 }
 /**
@@ -130,7 +137,7 @@ export function assistantStreamFirstTokenTime(stream) {
   for (const record of stream) {
     if (record === null || typeof record !== 'object') continue
     const time = record.type === 'chunk'
-      ? (isTokenDeltaChunk(record.chunk) ? record.time : undefined)
+      ? (isTokenDeltaChunk(record.chunk) && typeof record.time === 'number' && Number.isFinite(record.time) ? record.time : undefined)
       : runFirstTokenTime(record)
     if (time !== undefined) return time
   }
@@ -165,8 +172,11 @@ function nonNegative(value) {
 function turnFoldMerge(turns, turn, patch) {
   const key = String(turn)
   const previous = Object.hasOwn(turns, key) ? turns[key] : undefined
+  const patchTtft = typeof patch.ttftMs === 'number' && Number.isFinite(patch.ttftMs)
+    ? Math.max(0, patch.ttftMs)
+    : undefined
   const next = {
-    ttftMs: previous !== undefined && previous.ttftMs !== undefined ? previous.ttftMs : patch.ttftMs,
+    ttftMs: previous !== undefined && previous.ttftMs !== undefined ? previous.ttftMs : patchTtft,
     decodeMs: nonNegative(previous?.decodeMs) + nonNegative(patch.decodeMs),
     decodeTokens: nonNegative(previous?.decodeTokens) + nonNegative(patch.decodeTokens),
   }
@@ -196,7 +206,8 @@ export function turnFoldApply(state, event) {
   switch (event.type) {
     case 'step/start': {
       if (data === null || typeof data !== 'object') return state
-      if (typeof data.turn !== 'number' || typeof data.step !== 'number') return state
+      if (typeof data.turn !== 'number' || !Number.isSafeInteger(data.turn) || data.turn < 0) return state
+      if (typeof data.step !== 'number' || !Number.isFinite(data.step)) return state
       if (typeof event.time !== 'number' || !Number.isFinite(event.time)) return state
       return {
         ...state,
@@ -283,7 +294,9 @@ const turnFoldStateSchema = {
         turn: candidate.turn,
         step: candidate.step,
         startTime: nonNegative(candidate.startTime),
-        firstTokenTime: typeof candidate.firstTokenTime === 'number' ? candidate.firstTokenTime : null,
+        firstTokenTime: typeof candidate.firstTokenTime === 'number' && Number.isFinite(candidate.firstTokenTime)
+          ? candidate.firstTokenTime
+          : null,
       }
     }
     return { open, turns }
@@ -296,7 +309,11 @@ const turnFoldViewSchema = {
     if (value === null || typeof value !== 'object') throw new TypeError('turnFoldMetrics view must be an object')
     if (value.turns === null || typeof value.turns !== 'object') throw new TypeError('turnFoldMetrics view.turns must be an object')
     const turns = {}
-    for (const key of Object.keys(value.turns)) turns[key] = parseTurnRecord(value.turns[key])
+    for (const key of Object.keys(value.turns)) {
+      const turn = Number(key)
+      if (!Number.isSafeInteger(turn) || turn < 0) throw new TypeError(`turnFoldMetrics turn key must be a non-negative integer: ${key}`)
+      turns[key] = parseTurnRecord(value.turns[key])
+    }
     return { turns }
   },
 }
@@ -308,7 +325,9 @@ export const turnFoldMetricsProjection = {
   stateSchema: turnFoldStateSchema,
   init: turnFoldInit,
   apply: turnFoldApply,
-  wire: { viewSchema: turnFoldViewSchema, view: turnFoldView },
+  // 与官方 sessionStats 一致：per-turn 指标随日志增长且会话列表行不渲染，
+  // 排除出 Session summary 负载，避免列表接口携带最多 2000 回合的数据。
+  wire: { summary: false, viewSchema: turnFoldViewSchema, view: turnFoldView },
 }
 
 /** @param {import('@deepseek-ai/cordis').Context} ctx */

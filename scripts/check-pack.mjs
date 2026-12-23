@@ -77,12 +77,19 @@ function packJson() {
     closeSync(fd)
   }
   const out = readFileSync(outFile, 'utf8')
-  // npm 可能先打几条 notice；JSON 是 stdout 上的最后一段结构化输出。
-  // npm 11 及以前输出数组 `[{...}]`，npm 12 起输出按包名索引的对象 `{"name": {...}}`——
-  // 两种都接受，否则新版 npm 会把 check-pack 直接炸在 JSON.parse 上。
-  const candidates = ['[', '{'].map((ch) => out.indexOf(ch)).filter((i) => i >= 0)
-  if (candidates.length === 0) throw new Error('npm pack --json 没有输出 JSON：\n' + out)
-  const payload = JSON.parse(out.slice(Math.min(...candidates)))
+  // npm 可能先打几条 notice（其中也可能出现 [ 或 {）；从每个行首 `[` / `{` 候选尝试解析，
+  // 兼容 npm 11 及以前的数组 `[{...}]` 与 npm 12 起的对象 `{"name": {...}}`。
+  let payload = null
+  const lines = out.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trimStart()
+    if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) continue
+    try {
+      const candidate = JSON.parse(lines.slice(i).join('\n'))
+      if (candidate && typeof candidate === 'object') { payload = candidate; break }
+    } catch { /* 继续尝试下一个候选起点 */ }
+  }
+  if (!payload) throw new Error('npm pack --json 没有输出可解析的 JSON：\n' + out)
   const entry = Array.isArray(payload) ? payload[0] : Object.values(payload)[0]
   if (!entry || !Array.isArray(entry.files)) throw new Error('npm pack --json 的输出里没有 files 清单：\n' + out)
   return entry

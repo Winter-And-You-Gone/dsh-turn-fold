@@ -294,8 +294,22 @@ describe('turnFoldMetrics：状态/视图契约与边界', () => {
   it('key 与 stateVersion 归插件所有（不与官方 sessionStats 冲突）', () => {
     assert.equal(turnFoldMetricsProjection.key, 'turnFoldMetrics')
     assert.equal(turnFoldMetricsProjection.stateVersion, 1)
+    assert.equal(turnFoldMetricsProjection.wire.summary, false, '列表 summary 不得携带 per-turn 大表')
     assert.ok(typeof turnFoldMetricsProjection.init === 'function')
     assert.ok(typeof turnFoldMetricsProjection.apply === 'function')
+  })
+  it('损坏时间戳 / 缺 dt 的 packed run / 非整数 turn 均不得污染 state 或产出 NaN', () => {
+    assert.equal(firstTokenOf([textRun(100, [], ['', 'late'])]), undefined)
+    assert.equal(firstTokenOf([textRun(Number.NaN, [], ['x'])]), undefined)
+    assert.equal(firstTokenOf([raw(Number.NaN, { type: 'text-delta', index: 0, text: 'x' })]), undefined)
+    const s0 = turnFoldInit()
+    assert.equal(turnFoldApply(s0, at(100, 'step/start', { turn: -1, step: 1 })), s0)
+    assert.equal(turnFoldApply(s0, at(100, 'step/start', { turn: 1.5, step: 1 })), s0)
+    assert.equal(turnFoldApply(s0, at(100, 'step/start', { turn: Number.NaN, step: 1 })), s0)
+    const s1 = turnFoldApply(s0, at(100, 'step/start', { turn: 20, step: 1 }))
+    const s2 = turnFoldApply(s1, at(200, 'assistant/message', { turn: 20, step: 1, message: {}, stream: [textRun(150, [], ['', 'hi'])], usage: { outputTokens: 5 } }))
+    assert.equal(s2.turns['20'], undefined)
+    assert.throws(() => turnFoldMetricsProjection.wire.viewSchema.parse({ turns: { '-1': { decodeMs: 0, decodeTokens: 0 } } }), /turnFoldMetrics/)
   })
 })
 
