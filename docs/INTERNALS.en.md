@@ -77,15 +77,17 @@
   - the canonical visual-offset ceiling is `min(500, max(20, canonicalTokens × 5%))`
     (e.g. 1,000 → +50; 10,000 → +500; 100,000 → +500), stops at the ceiling and waits for
     the next real usage;
-  - **official usage update → immediate calibration**: bootstrap/offset are all cleared and
-    the next frame equals the new real value directly (never rolls slowly over from the old
-    display value), then keeps growing slowly from the new baseline. **Calibration does not
-    change the subscription state**: if that assistant-step is still streaming visible
-    content the ticker stays subscribed and the next tick continues from the new baseline;
-    if it has meanwhile entered tool execution / waiting (no running visible step) only the
-    real value is shown and the ticker unsubscribes. **Turn settle → everything resets**,
-    and a historical session / page reload shows the official real value only (`— token`
-    again without canonical);
+  - **official usage update → re-anchor baseline (monotonic during running)**:
+    bootstrap/offset are cleared and the baseline re-anchors to the new canonical value;
+    while the turn is still running, the displayed value does not step backward if the new
+    canonical value is smaller than the already-displayed count (e.g. `120` stays `120`
+    until the count overtakes it), while the canonical data layer stays exact.
+    **Re-anchoring does not change the subscription state**: if that assistant-step is still
+    streaming visible content the ticker stays subscribed and the next tick continues from
+    the new baseline; if it has meanwhile entered tool execution / waiting (no running
+    visible step) the display holds and the ticker unsubscribes. **Turn settle → everything
+    resets**, and a historical session / page reload snaps back exactly to the official
+    real value (`— token` again without canonical);
   - **performance**: the visual ticker subscribes only while there is really an animation
     (running + visible output + the Token field enabled + reduce-motion off) — historical
     turns, closed turns and tool/waiting phases never subscribe; with no active subscriber

@@ -911,6 +911,12 @@ describe('步骤文件清单 G：官方数据 → 组头尾部文本', () => {
     // 等效字符口径：中文/全角按 2.4 个 ASCII 计（避免被 ch 口径骗过去）
     assert.equal(T.stepFilesWeight('abc.ts'), 6)
     assert.equal(T.stepFilesWeight('中文.ts'), 2 * 2.4 + 3)
+    // 代理对（CJK 扩展 B，U+20000）按 1 个码点计，不得拆成 2 个 UTF-16 code unit
+    assert.equal(T.stepFilesWeight('\u{20000}.ts'), 2.4 + 3)
+    // 相对目录占位 "." / ".." 不是文件
+    assert.equal(T.filePathFromArgs({ file_path: '.' }, 'read'), null)
+    assert.equal(T.filePathFromArgs({ file_path: '..' }, 'read'), null)
+    assert.equal(T.filePathFromArgs({ file_path: 'src/a.ts' }, 'read'), 'src/a.ts')
   })
 
   it('stepFilesText：整名策略——超预算的名字整条折进 "+N"；单名超长是已记录的例外', () => {
@@ -1135,16 +1141,19 @@ describe('步骤文件清单 G：官方数据 → 组头尾部文本', () => {
       renderWith(store)
       // jsdom 没有布局：官方内容列那一行量不到（clientWidth=0）→ 视口估算落在上限 380px
       assert.ok(filesCss().includes('max-width:380px'), '量不到内容列时用视口估算：' + filesCss())
+      const sessionRoot = sharedDocument.createElement('div')
+      sessionRoot.setAttribute('data-conversation-session', 'sess-files')
       const row = sharedDocument.createElement('div')
       row.setAttribute('data-chat-group-key', 'width-probe')
       Object.defineProperty(row, 'clientWidth', { value: 500, configurable: true })
-      sharedDocument.body.appendChild(row)
+      sessionRoot.appendChild(row)
+      sharedDocument.body.appendChild(sessionRoot)
       try {
         act(() => { sharedWindow.dispatchEvent(new sharedWindow.Event('resize')) })
         assert.ok(filesCss().includes('max-width:200px'),
           'resize 后必须按量到的 500px 重写预算（500-300=200）：' + filesCss())
       } finally {
-        row.remove()
+        sessionRoot.remove()
       }
     })
 

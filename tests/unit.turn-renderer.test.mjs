@@ -634,10 +634,29 @@ describe('Turn owner 契约演进：归一化纯函数与源码守卫', () => {
     assert.equal(verbose.open, true, 'foldable=false → 展开视觉')
     const always = T.normalizeTurnProcessOwner(legacyOwner, true)
     assert.equal(always.canCollapse, false, 'alwaysOpen 优先')
+    assert.equal(always.open, true, 'alwaysOpen=true 且 open=false 时视觉应呈展开态')
     const missing = T.normalizeTurnProcessOwner(undefined, false)
     assert.equal(missing.available, false)
     assert.equal(missing.canCollapse, false)
     assert.equal(missing.open, true, '缺失 → 降级展开静态栏')
+  })
+  it('specCardCountFromSpec 过滤 NaN / Infinity / 负数', () => {
+    assert.equal(T.specCardCountFromSpec({ toolCallCount: NaN, subagentCount: 2 }), 2)
+    assert.equal(T.specCardCountFromSpec({ toolCallCount: Infinity, subagentCount: -3 }), 0)
+    assert.equal(T.specCardCountFromSpec({ toolCallCount: 3, subagentCount: 1 }), 4)
+  })
+  it('TurnBarView 可折叠且带 statusText 时 aria-label 包含状态词', () => {
+    const view = renderView({
+      node: makeTurnNode({ status: 'closed', reason: 'max-tokens' }),
+      turnProcess: owner({ omitHasContent: true }),
+      useTurnData: makeUseTurnData({}),
+      useChat: makeUseChat(makeStepsSource([]), 13),
+    })
+    void view
+    const btn = container.querySelector('button.ccg-turn-bar-main')
+    assert.ok(btn, 'max-tokens 回合仍可折叠')
+    const label = btn.getAttribute('aria-label') || ''
+    assert.ok(label.includes('已中断') || label.includes('Interrupted'), 'aria-label 应包含状态词：' + label)
   })
   it('源码守卫：视图不得重新出现 turnProcess.foldable/hasContent 直接布尔绑定', () => {
     const src = require('node:fs').readFileSync(new URL('../client.js', import.meta.url), 'utf8')

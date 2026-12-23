@@ -426,6 +426,24 @@ describe('Legacy Turn H：Full Legacy backend', () => {
       assert.deepEqual(T.getLegacyStepRegistrationKeys(), ['assistant-step', 'tool-call', 'context'])
     } finally { dispose2() }
   })
+  it('H10 非冲突安装失败 → 当前生命周期停止 bootstrap（避免 slots/changed 死循环）；dispose 后复位', () => {
+    const env = makeWiredEnv()
+    const origRegister = env.slots.register
+    env.slots.register = () => { throw new Error('boom') }
+    const dispose = env.apply()
+    try {
+      assert.equal(T.getLegacyNodeBackendState().installed, false)
+      assert.equal(T.getLegacyNodeBackendState().turnBackendBlocked, true, '非冲突失败应置 blocked')
+      assert.equal(T.getLegacyNodeBackendState().bootstrapWaiting, false, '应停止 bootstrap')
+      const attemptsAfterFail = T.getLegacyStepInstallStats().attempts
+      env.slots.addThirdParty('unknown', 0)
+      assert.equal(T.getLegacyStepInstallStats().attempts, attemptsAfterFail, '后续 slots/changed 不得无限重试')
+    } finally {
+      env.slots.register = origRegister
+      dispose()
+    }
+    assert.equal(T.getLegacyNodeBackendState().turnBackendBlocked, false, 'dispose 后应复位 blocked 供下个生命周期重试')
+  })
 })
 
 // ══════════════════════════════════════════════════════════════════════

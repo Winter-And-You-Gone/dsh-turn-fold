@@ -251,3 +251,38 @@ describe('动态扑克牌预览：静态牌面每秒轮换', () => {
     assert.equal(T.tickListeners.size, baseline, '弹窗关闭后预览退订（时钟无订阅者即停表）')
   })
 })
+
+describe('设置面板无障碍与整行点击', () => {
+  it('点击字段说明文本 .ccg-gear-popup-field-desc 可切换对应 checkbox', () => {
+    openPopup()
+    const box = container.querySelector('input#ccg-field-tokens')
+    const row = box.closest('.ccg-gear-popup-field')
+    const desc = row.querySelector('.ccg-gear-popup-field-desc')
+    assert.ok(desc, '存在字段说明节点')
+    assert.equal(box.checked, true)
+    act(() => { desc.dispatchEvent(new sharedWindow.MouseEvent('click', { bubbles: true })) })
+    assert.equal(T.settings.fields.tokens, false, '点说明行应取消勾选')
+    act(() => { desc.dispatchEvent(new sharedWindow.MouseEvent('click', { bubbles: true })) })
+    assert.equal(T.settings.fields.tokens, true, '再点说明行应恢复勾选')
+  })
+
+  it('GearOptionSelector 暴露 radiogroup 与 aria-label，方向键可循环切换并转移焦点', () => {
+    openPopup()
+    const group = container.querySelector('.ccg-gear-icon-selector')
+    assert.equal(group.getAttribute('role'), 'radiogroup')
+    assert.ok(group.getAttribute('aria-label'), 'radiogroup 应带 aria-label')
+    const options = group.querySelectorAll('[role="radio"]')
+    assert.equal(options.length, 2)
+    options[0].focus()
+    act(() => {
+      options[0].dispatchEvent(new sharedWindow.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.equal(T.getIconStyle(), 'native', 'ArrowDown 切换到下一项')
+    assert.equal(document.activeElement, options[1], '焦点移到下一项')
+    act(() => {
+      options[1].dispatchEvent(new sharedWindow.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    })
+    assert.equal(T.getIconStyle(), 'poker', 'ArrowUp 切回上一项')
+    assert.equal(document.activeElement, options[0], '焦点移回上一项')
+  })
+})
