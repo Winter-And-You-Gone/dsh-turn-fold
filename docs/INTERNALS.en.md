@@ -59,45 +59,35 @@
   - `displayTokens` (display layer) is used by the running UI only, lives entirely in a
     component-local ref (never written to localStorage / the projection / any node data) and
     takes part in no statistic:
-    - **with canonical**: `displayTokens = canonicalTokens + visual offset`;
-    - **without canonical** (official usage has not reported yet): once the **running**
-      assistant-step already has visible reasoning/text (official `blockIsVisible` semantics:
-      tool-call / empty text do not count) the token slot starts a **presentation-only visual
-      counter** — its first frame is `1` (it does not wait for 200ms), it then grows on the
-      same cadence with the deterministic step sequence `+1, +1, +10` (no random jitter),
-      independently capped at 500, and it calibrates to the official token count the moment
-      the first real usage arrives; the screen-reader text still shows `— token` until then;
-    - **hint**: it does not start right after sending a message, while the model has not
-      produced any visible content yet (it never starts jumping up from 0 on its own);
-  - **it only grows while the model is really streaming visible assistant output**: during
-    tool execution, waiting for results/approval/subagents, or when that step has already
-    settled (or has no visible block yet) the digits **freeze** and do not fall back to
-    `— token` (avoiding a `137 → — → number` jump);
-  - the cadence is fixed and deterministic: **one UI tick every 200ms**;
-  - the canonical visual-offset ceiling is `min(500, max(20, canonicalTokens × 5%))`
-    (e.g. 1,000 → +50; 10,000 → +500; 100,000 → +500), stops at the ceiling and waits for
-    the next real usage;
-  - **official usage update → re-anchor baseline (monotonic during running)**:
-    bootstrap/offset are cleared and the baseline re-anchors to the new canonical value;
-    while the turn is still running, the displayed value does not step backward if the new
-    canonical value is smaller than the already-displayed count (e.g. `120` stays `120`
-    until the count overtakes it), while the canonical data layer stays exact.
-    **Re-anchoring does not change the subscription state**: if that assistant-step is still
-    streaming visible content the ticker stays subscribed and the next tick continues from
-    the new baseline; if it has meanwhile entered tool execution / waiting (no running
-    visible step) the display holds and the ticker unsubscribes. **Turn settle → everything
-    resets**, and a historical session / page reload snaps back exactly to the official
-    real value (`— token` again without canonical);
-  - **performance**: the visual ticker subscribes only while there is really an animation
-    (running + visible output + the Token field enabled + reduce-motion off) — historical
-    turns, closed turns and tool/waiting phases never subscribe; with no active subscriber
-    the module-level interval **stops entirely** (100 historical turns = 0 subscribers + 0
-    timers);
-  - with the system "reduce motion" setting on it snaps back **immediately** (dropping the
-    visual offset already rolled out: canonical → show canonical, no canonical → back to
-    `— token`) and unsubscribes; toggling that setting mid-session takes effect live
-    (media-query change event drives the re-render). In normal mode the visual digits roll
-    while the sr-only text stays canonical (screen readers always get the real value).
+    - **content-driven source (zero timers, zero private APIs)**: follows DSH's native
+      `animation-frame` updates via `useChat(selectTurnNodeSource(turn, "assistant-step"))`
+      and `useChat(selectTurnNodeSource(turn, "tool-call"))`, incrementally estimating output
+      tokens only for `status === "running"` steps that have not yet reported `outputTokens`:
+      - `assistant-step` `reasoning` + `text` blocks are weighted by Unicode code point
+        (CJK `>= U+2E80` → `0.62`, ASCII `<= 0x7F` → `0.27`, other → `0.5`), scanning only
+        the appended tail (with surrogate-pair boundary safety);
+      - streaming `tool-call` arguments read only `PartialArguments` public methods
+        `keys()` / `text()` / `value()` / `stringLength()` (never private fields), failing
+        open to `0` on unexpected shapes;
+    - **with canonical**: `displayTokens = canonicalTokens + estimatedRunningOutput`;
+    - **without canonical**: shows `estimatedRunningOutput` directly (whitespace-only / empty
+      output stays `— token`, never fabricates `1 token`); screen-reader text remains
+      `— token` until real usage arrives;
+    - **no 500 ceiling**: digits keep tracking live output continuously for long thinking /
+      responses / tool-call arguments, and pause naturally when output pauses or waits for
+      tools/approval/subagents;
+    - **adaptive calibration**: settled steps in the same turn with complete text/tool raw
+      content (`>= 40` tokens) calibrate subsequent steps via
+      `clamp(realOutputTokens / estimated, 0.5, 2.0)` without double-counting inline
+      `sd.blocks[].argsRaw`;
+    - **monotonic during running, exact snap-back on settle / reduce-motion**: if official
+      usage arrives slightly below the current live estimate, the display holds rather than
+      stepping backward while canonical data stays exact; settling the turn or enabling
+      `prefers-reduced-motion` immediately snaps back to the exact canonical value
+      (`— token` without canonical);
+    - **performance**: the old `200ms setInterval` ticker is gone — zero wakeups without new
+      chunks, and scanning is skipped when the Token field is hidden or `prefers-reduced-motion`
+      is enabled.
 - **Rolling-digit animation**: while running, each digit rolls to its new value
   (odometer effect with back easing); a full sr-only copy keeps screen readers intact;
   degrades to static digits under "reduce motion".

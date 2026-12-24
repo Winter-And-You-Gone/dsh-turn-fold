@@ -297,15 +297,17 @@ describe('架构守卫（源码扫描）', () => {
   it('订阅最小切片：useChat 一律传具名 selector，禁止整快照/内联 selector', () => {
     assert.ok(!src.includes('useChat(s => s)'), 'useChat(s => s) 必须消失')
     // 任何内联函数/箭头作为 useChat 参数都被禁止（等价"返回整个 snapshot"的
-    // selector 由该模式统一拦截）；只允许具名 selector。现有四处订阅：
-    // selectTurnNodeSource（本 Turn 的 assistant-step 数据源）、
+    // selector 由该模式统一拦截）；只允许具名 selector。现有五处订阅：
+    // selectTurnNodeSource("assistant-step")（本 Turn 的 assistant-step 数据源）、
+    // selectTurnNodeSource("tool-call")（本 Turn 的 tool-call 流式参数数据源，供实时估算输出 token）、
     // selectChatNodeShape（store 形状探针，metrics capability 运行时定论用）、
     // selectChatNodeStore（步骤文件清单的节点读端，只取 s.nodes 身份稳定原语）、
     // 以及 legacy 快照。
     assert.ok(!/useChat\(\s*(function|\()/.test(src), 'useChat 只能传具名 selector')
     const calls = src.match(/useChat\(/g) || []
-    assert.equal(calls.length, 4, 'useChat 恰好四处具名订阅（数据源 + 形状探针 + 节点读端 + legacy 快照）')
+    assert.equal(calls.length, 5, 'useChat 恰好五处具名订阅（assistant-step + tool-call + 形状探针 + 节点读端 + legacy 快照）')
     assert.ok(src.includes('selectTurnNodeSource(number, "assistant-step")'), '订阅面 = 本 Turn 的 assistant-step 源')
+    assert.ok(src.includes('selectTurnNodeSource(number, "tool-call")'), '订阅面 = 本 Turn 的 tool-call 源')
     assert.ok(src.includes('useChat(selectChatNodeShape)'), 'store 形状探针也是具名 selector')
     assert.ok(src.includes('useChat(selectChatNodeStore)'), '步骤文件清单的节点读端也是具名 selector')
     assert.ok(src.includes('useChat(selectLegacyChatSnapshot)'), 'legacy 快照也是具名 selector（能力门控：Modern 宿主从不执行）')

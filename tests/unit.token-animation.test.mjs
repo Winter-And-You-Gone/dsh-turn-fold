@@ -1,16 +1,13 @@
-// 运行中 token 视觉增长（presentation-only）测试。
+// 运行中 token 实时估算（presentation-only，内容驱动，零定时器）测试。
 //
-// 架构边界（本轮核心）：
+// 架构边界：
 //   canonicalTokens —— 官方真实数据（computeTurnMetrics / usage / turn-tail），唯一权威值，
 //                      参与 tok/s / 缓存 / TTFT / durable projection。
-//   displayTokens   —— 仅 Running Turn UI 使用的展示值，两阶段：
-//                      有 canonical → canonical + 小的、有上限的视觉偏移；
-//                      无 canonical → bootstrap 计数（第 1 帧 1，之后 +1/+1/+10，封顶 500），
-//                      仅当 **running 的 assistant-step 已出现可见 text/reasoning** 时启动。
-//                      不持久化、不进 projection、不进任何统计、settle 后必然归零。
-// 本文件锁死：canonical 纯度、bootstrap 边界与封顶、官方可见语义判定、
-// 校准/暂停/settle 归零、reduced-motion 立即归零，以及
-// **没有活动动画时 ticker 彻底停表**（100 个历史 Turn = 0 listener + 0 timer）。
+//   displayTokens   —— 仅 Running Turn UI 使用的实时估算值，由 DSH 原生 animation-frame 推送的
+//                      真实流式内容驱动（assistant-step 的 reasoning + text，以及 tool-call 的
+//                      PartialArguments 公开 API），同回合已结算 step 提供自适应系数校准。
+//                      零定时器、无 500 封顶、不持久化、不进任何统计、读屏恒为 canonical、
+//                      运行中单调不回退，Turn settle / reduced-motion 立即精确回落到 canonical。
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -20,11 +17,11 @@ import { loadPlugin } from './helpers/loader.mjs'
 import {
   T0, T1, OFFICIAL_TOKEN_USAGE,
   makeTurnNode, makeTurnProcessOwner, makeUseTurnData, makeStepsSource, makeUseChat,
-  makeStep, makeStepData, makeRunningStepData,
+  makeStepData, makeRunningStepData,
 } from './helpers/fixtures.mjs'
 
 const require = createRequire(import.meta.url)
-import dom, { sharedWindow, sharedDocument } from './helpers/dom.mjs'
+import { sharedWindow, sharedDocument } from './helpers/dom.mjs'
 
 const { test: T } = loadPlugin({ window: sharedWindow })
 const react = require('react')
@@ -44,24 +41,21 @@ afterEach(() => {
   root = null
 })
 
-/** 直接驱动 useDisplayTokenAnimation（只测展示层，不经完整栏）。
- *  第 4 参 fieldEnabled：undefined/true = Token 字段开启；false = 用户关闭。 */
 function Probe(props) {
-  const value = T.useDisplayTokenAnimation(props.running, props.canonical, props.visible, props.fieldEnabled)
+  const value = T.useDisplayTokenAnimation(
+    props.running,
+    props.canonical,
+    props.steps,
+    props.tools,
+    props.fieldEnabled,
+  )
   return react.createElement('span', { 'data-probe': 'tokens' }, value === undefined ? 'undefined' : String(value))
 }
 function renderProbe(props) {
   act(() => { root.render(react.createElement(Probe, Object.assign({ fieldEnabled: true }, props))) })
   return container.querySelector('[data-probe="tokens"]').textContent
 }
-/** 推进 n 个视觉 tick（确定性；不用真实 sleep）。 */
-function tick(n) {
-  act(() => { for (let i = 0; i < n; i += 1) T.notifyVisualTokenTick() })
-}
-const listenerCount = () => T.getVisualTokenListenerCount()
-const timerRunning = () => T.isVisualTokenTimerRunning()
 
-/** 从滚动数字条重建视觉文案（跳过 sr-only，用 data-digit 还原数字）。 */
 function readVisualLabel(rootEl) {
   const labelRoot = rootEl.querySelector('.ccg-roll-label')
   if (!labelRoot) return rootEl.querySelector('.ccg-turn-bar-label').textContent
@@ -79,13 +73,11 @@ function readVisualLabel(rootEl) {
   return out
 }
 const readSrLabel = (rootEl) => rootEl.querySelector('.ccg-sr-only').textContent
-/** 视觉文案里的 token 数值（读不到数字 → null）。 */
 function visualTokenCount(rootEl) {
   const m = /([\d,]+)\s*token/.exec(readVisualLabel(rootEl))
   return m ? Number(m[1].replace(/,/g, '')) : null
 }
 
-/** 可切换的 reduced-motion 媒体查询 mock（带 change 订阅，验证响应式归零）。 */
 function makeReducedMotionMock(initial) {
   const state = { matches: initial === true, listeners: new Set() }
   const mql = {
@@ -95,7 +87,6 @@ function makeReducedMotionMock(initial) {
   }
   return {
     mql,
-    /** 切换运行时的 reduced-motion 并派发 change（组件应重渲染 → 立即归 canonical）。 */
     set(value) {
       state.matches = value === true
       act(() => { for (const fn of [...state.listeners]) fn({ matches: state.matches }) })
@@ -111,614 +102,365 @@ function withMatchMedia(mock, fn) {
     else sharedWindow.matchMedia = original
   }
 }
+
+/** 模拟 DSH PartialArguments 的最小公开 API（只含 keys/text/value/stringLength）。 */
+function makePartialArgs(fields) {
+  return {
+    keys: () => Object.keys(fields),
+    text: (k) => (typeof fields[k] === 'string' ? fields[k] : undefined),
+    value: (k) => (typeof fields[k] === 'string' ? undefined : fields[k]),
+    stringLength: (k) => (typeof fields[k] === 'string' ? fields[k].length : undefined),
+  }
+}
+
 const REASONING = (text) => ({ kind: 'reasoning', text })
+const TEXT = (text) => ({ kind: 'text', text })
 
 // ══════════════════════════════════════════════════════════════════════
-// A. canonical 纯度：真实数据层不含任何展示值
+// A. canonical 纯度：真实数据层不含任何估算值
 // ══════════════════════════════════════════════════════════════════════
-describe('token 视觉增长 A：canonical 纯度（computeTurnMetrics 零污染）', () => {
+describe('token 实时估算 A：canonical 纯度（computeTurnMetrics 零污染）', () => {
   const clock = { number: 13, startMs: T0, endMs: T1, status: 'closed', reason: 'completed', data: null, steps: [] }
   const steps = [
     makeStepData(1, { usage: { inputTokens: 1000, outputTokens: 3214, cacheReadTokens: 2000 }, timing: { stepStartTime: T0, firstTokenTime: T0 + 800, completedTime: T0 + 13000 } }),
     makeStepData(2, { usage: { inputTokens: 500, outputTokens: 700, cacheReadTokens: 1000 }, timing: { stepStartTime: T0 + 20000, firstTokenTime: T0 + 20800, completedTime: T0 + 30000 } }),
   ]
 
-  it('同一输入连续调用 100 次：tokens / tok-s / cache hit / ttft 逐次完全一致', () => {
+  it('同一输入连续调用 50 次：canonical 指标完全一致', () => {
     const first = T.computeTurnMetrics(clock, steps, { tokenUsage: OFFICIAL_TOKEN_USAGE }, undefined, undefined, 'sess')
-    for (let i = 0; i < 100; i += 1) {
+    for (let i = 0; i < 50; i += 1) {
       const again = T.computeTurnMetrics(clock, steps, { tokenUsage: OFFICIAL_TOKEN_USAGE }, undefined, undefined, 'sess')
-      assert.equal(again.tokens, first.tokens, '第 ' + i + ' 次 tokens 必须一致')
-      assert.equal(again.tokensPerSecond, first.tokensPerSecond, '第 ' + i + ' 次 tok/s 必须一致')
-      assert.equal(again.cacheHitPercent, first.cacheHitPercent, '第 ' + i + ' 次 cache hit 必须一致')
-      assert.equal(again.ttftMs, first.ttftMs, '第 ' + i + ' 次 ttft 必须一致')
-      assert.equal(again.durationMs, first.durationMs, '第 ' + i + ' 次 duration 必须一致')
+      assert.deepEqual(again, first)
     }
   })
 
-  it('视觉 tick 推进（最多 200 次）不影响任何 canonical 值', () => {
-    const before = T.computeTurnMetrics(clock, steps, { tokenUsage: OFFICIAL_TOKEN_USAGE }, undefined, undefined, 'sess')
-    tick(200)
-    const after = T.computeTurnMetrics(clock, steps, { tokenUsage: OFFICIAL_TOKEN_USAGE }, undefined, undefined, 'sess')
-    assert.deepEqual(after, before, 'tick 不得改动 canonical 指标')
-  })
-
-  it('无 usage 时 canonical.tokens 恒为 undefined——bootstrap 绝不回写真实数据', () => {
-    const running = makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('正在分析请求')] })
+  it('无 usage 时 canonical.tokens 恒为 undefined——估算值绝不回写真实数据', () => {
+    const running = makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('正在深入分析问题与代码结构')] })
     const openClock = { number: 13, startMs: T0, endMs: undefined, status: 'open', reason: undefined, data: null, steps: [] }
     const metrics = T.computeTurnMetrics(openClock, [running], undefined, T0 + 5000, undefined, 'sess')
-    assert.equal(metrics.tokens, undefined, 'running 阶段官方 usage 未到 → tokens 仍是 undefined')
-    assert.equal(metrics.tokensPerSecond, undefined, 'tok/s 必须保持 undefined（不得由展示值推出）')
-    assert.equal(metrics.cacheHitPercent, undefined, 'cache hit 必须保持 undefined')
+    assert.equal(metrics.tokens, undefined)
+    assert.equal(metrics.tokensPerSecond, undefined)
+    assert.equal(metrics.cacheHitPercent, undefined)
   })
 
-  it('withDisplayTokens 只覆盖 tokens 槽位，且不修改原始对象（零副作用）', () => {
+  it('withDisplayTokens 只覆盖 tokens 槽位，且区分字段关闭与值未到', () => {
     const filtered = { durationMs: 18000, ttftMs: 2500, tokens: undefined, tokensPerSecond: undefined, cacheHitPercent: undefined }
-    const out = T.withDisplayTokens(filtered, true, 37)
-    assert.equal(out.tokens, 37, '展示值进入副本')
-    assert.equal(filtered.tokens, undefined, '原对象不得被修改（metrics 仍无 token）')
-    assert.equal(out.durationMs, 18000, '耗时保持 canonical')
-    assert.equal(out.ttftMs, 2500, '首字保持 canonical')
-    assert.equal(out.tokensPerSecond, undefined, 'tok/s 不得因展示值出现')
-    assert.equal(out.cacheHitPercent, undefined, '缓存命中不得因展示值出现')
-  })
-
-  it('withDisplayTokens 区分「字段关闭」与「值未到」', () => {
-    // 用户关闭 Token 字段：槽位不存在 → 展示值绝不把字段加回来
+    const out = T.withDisplayTokens(filtered, true, 1234)
+    assert.equal(out.tokens, 1234)
+    assert.equal(filtered.tokens, undefined)
+    assert.equal(out.tokensPerSecond, undefined)
     const off = { durationMs: 18000, ttftMs: 2500 }
-    assert.equal(T.withDisplayTokens(off, true, 37), off, '字段关闭：原样返回')
-    assert.ok(!Object.prototype.hasOwnProperty.call(T.withDisplayTokens(off, true, 37), 'tokens'))
-    // 字段开启但真实值未到：槽位存在（undefined）→ 允许展示值填充
-    const on = { durationMs: 18000, tokens: undefined }
-    assert.equal(T.withDisplayTokens(on, true, 37).tokens, 37, '字段开启：展示值填充')
-    // 非运行中 / 无展示值：一律不动
-    assert.equal(T.withDisplayTokens(on, false, 37), on)
-    assert.equal(T.withDisplayTokens(on, true, undefined), on)
+    assert.equal(T.withDisplayTokens(off, true, 1234), off)
+    assert.equal(T.withDisplayTokens(filtered, false, 1234), filtered)
   })
 
-  it('视觉值不进入任何持久化面：settings / projection 源都读不到', () => {
+  it('估算值不进入任何持久化面，且已移除 200ms setInterval 定时器', () => {
     const src = require('node:fs').readFileSync(new URL('../client.js', import.meta.url), 'utf8')
     const saveBlock = src.slice(src.indexOf('function saveSettings'), src.indexOf('// -- 字段显隐 --'))
-    assert.ok(!/visualToken|displayTokens|bootstrap/i.test(saveBlock), 'settings 持久化不得涉及视觉值')
+    assert.ok(!/displayTokens|estimateStreaming|TOKEN_EST_/i.test(saveBlock))
+    assert.ok(!src.includes('visualTokenTimer'), '不得再保留视觉 token setInterval 定时器')
+    assert.ok(!src.includes('visualTokenTickMs'), '不得再保留 200ms 固定假节拍')
+    assert.ok(!src.includes('visualTokenBootstrapCap'), '不得再保留 500 硬封顶')
     const indexSrc = require('node:fs').readFileSync(new URL('../index.js', import.meta.url), 'utf8')
-    assert.ok(!/visualToken|displayTokens|bootstrap/i.test(indexSrc), '宿主 projection 不得涉及视觉值')
+    assert.ok(!/displayTokens|estimateStreaming|TOKEN_EST_/i.test(indexSrc))
   })
 
-  it('组件只在 UI 槽位使用展示值：sr-only 仍取 canonical', () => {
+  it('组件只在 UI 槽位使用估算值：sr-only 仍取 canonical', () => {
     const src = require('node:fs').readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-    assert.ok(src.includes('var canonicalLabel = turnHeaderLabel(filtered)'), 'sr-only 必须由 canonical filtered 生成')
-    assert.ok(src.includes('srLabel: canonicalLabel'), 'srLabel 必须传 canonicalLabel')
-    assert.ok(src.includes('var label = turnHeaderLabel(withDisplayTokens(filtered, running, displayTokens))'), '视觉文案才用展示值')
+    assert.ok(src.includes('var canonicalLabel = turnHeaderLabel(filtered)'))
+    assert.ok(src.includes('srLabel: canonicalLabel'))
+    assert.ok(src.includes('var label = turnHeaderLabel(withDisplayTokens(filtered, running, displayTokens))'))
   })
 })
 
 // ══════════════════════════════════════════════════════════════════════
-// B. bootstrap：无 canonical 也允许启动（presentation-only）
+// B. 字符加权 & 增量扫描（含代理对边界安全）
 // ══════════════════════════════════════════════════════════════════════
-describe('token 视觉增长 B：无 canonical 的 bootstrap', () => {
-  it('bootstrap 值序列：第 1 帧 1，之后 +1/+1/+10（与截图场景一致）', () => {
-    assert.equal(T.visualTokenBootstrapCap, 500)
-    assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 12].map((n) => T.visualTokenBootstrapValue(n)), [1, 2, 3, 13, 14, 15, 25, 49])
+describe('token 实时估算 B：字符加权与增量扫描', () => {
+  it('CJK 权重高于 ASCII（比统一 ÷4 更贴合中文真实 BPE 密度）', () => {
+    const zh = '正在思考如何重构这段流式逻辑'.repeat(10) // 140 字
+    const en = 'a'.repeat(140)
+    const zhEst = T.estimateTextTokenWeight(zh, 0)
+    const enEst = T.estimateTextTokenWeight(en, 0)
+    assert.ok(Math.abs(zhEst - 140 * T.TOKEN_EST_WEIGHT_CJK) < 1e-6)
+    assert.ok(Math.abs(enEst - 140 * T.TOKEN_EST_WEIGHT_ASCII) < 1e-6)
+    assert.ok(zhEst > enEst * 2)
   })
-  it('bootstrap 封顶 500（真实 usage 迟迟不来也不无限增长）', () => {
-    assert.equal(T.visualTokenBootstrapValue(1000), 500)
-    assert.equal(T.visualTokenBootstrapValue(100000), 500)
+
+  it('增量扫描结果与全量扫描完全一致（含代理对跨 chunk 切分）', () => {
+    let cache = {}
+    const chunks = ['思考中 ', '🚀', '继续', '\uD83D', '\uDE80', '结尾ABC']
+    let acc = ''
+    for (const part of chunks) {
+      acc += part
+      const nextCache = {}
+      const inc = T.estimateTextTokenWeightIncremental(cache, nextCache, 'k1', acc)
+      const full = T.estimateTextTokenWeight(acc, 0)
+      assert.ok(Math.abs(inc - full) < 1e-6, `length=${acc.length}: inc=${inc} vs full=${full}`)
+      cache = nextCache
+    }
+    // 等长替换（例如空白串换成中文）不得误命中旧缓存
+    const sameLenPrev = {}
+    const blankWeight = T.estimateTextTokenWeightIncremental({}, sameLenPrev, 'k2', '   \n  ')
+    const zhSameLenWeight = T.estimateTextTokenWeightIncremental(sameLenPrev, {}, 'k2', '正在分析代码')
+    assert.ok(blankWeight < zhSameLenWeight)
+    assert.ok(Math.abs(zhSameLenWeight - T.estimateTextTokenWeight('正在分析代码', 0)) < 1e-6)
+    // 长度变短（retry/替换）自动全量重算
+    const shorter = 'hi'
+    const nextCache = {}
+    const reset = T.estimateTextTokenWeightIncremental(cache, nextCache, 'k1', shorter)
+    assert.ok(Math.abs(reset - T.estimateTextTokenWeight(shorter, 0)) < 1e-6)
   })
-  it('running + 可见输出 + 无 canonical → 第一帧就是 1（不等 200ms），随后持续增长', () => {
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), '1')
-    assert.equal(listenerCount(), 1, '启动即订阅 ticker')
-    assert.equal(timerRunning(), true, '首个订阅者起表')
-    assert.deepEqual(
-      [1, 1, 1, 1].map((n) => { tick(n); return renderProbe({ running: true, canonical: undefined, visible: true }) }),
-      ['2', '3', '13', '14'],
-      '节奏 = +1/+1/+10',
-    )
-  })
-  it('running 但还没有可见输出 → 保持 undefined，且不订阅（推进 100 tick 也不动）', () => {
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: false }), 'undefined')
-    assert.equal(listenerCount(), 0, '无可见输出不得订阅')
-    assert.equal(timerRunning(), false, 'timer 必须为 null')
-    tick(100)
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: false }), 'undefined')
-    assert.equal(listenerCount(), 0)
-    assert.equal(timerRunning(), false)
-  })
-  it('同一 step 出现首个可见 block → 立即启动（同实例，无 mount 抖动）', () => {
-    renderProbe({ running: true, canonical: undefined, visible: false })
-    assert.equal(listenerCount(), 0)
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), '1', '出现可见内容即从 1 起')
-    assert.equal(listenerCount(), 1)
-    assert.equal(timerRunning(), true)
-  })
-  it('新挂载的栏不得把此前累计的 tick 一次性算成增长（回归：tick 锚定）', () => {
-    tick(300) // 全局 tick 已经很大
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), '1')
-    tick(1)
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), '2', '从挂载点起算，不跳 cap')
-  })
-  it('工具阶段（可见生成结束、canonical 仍未到）→ 冻结 provisional 值 + 退订；恢复后继续', () => {
-    renderProbe({ running: true, canonical: undefined, visible: true })
-    tick(6)
-    const frozen = renderProbe({ running: true, canonical: undefined, visible: true })
-    assert.equal(frozen, '25', '1 + 24')
-    // 工具执行：该 step 已 settle → visible=false
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: false }), frozen, '不得退回 — token')
-    assert.equal(listenerCount(), 0, '工具阶段必须退订')
-    assert.equal(timerRunning(), false, '没有订阅者 → timer 彻底停止')
-    tick(100)
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: false }), frozen, '冻结期间不增长')
-    // 下一个 assistant-step 出现可见输出 → 从冻结值继续
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), frozen)
-    tick(1)
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), '26', '恢复增长')
-  })
-  it('canonical 首次到达 → 立即校准（offset 归零），下一 tick 从真实值继续', () => {
-    renderProbe({ running: true, canonical: undefined, visible: true })
-    tick(19) // provisional = 1 + offsetForTicks(19) = 1 + (6×12 + 1) = 74
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), '74')
-    assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6214', 'display 立即等于官方真实值')
-    tick(1)
-    assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6215', '不是 6214 + 73')
-    tick(2)
-    assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6226', '从新基线按 +1/+1/+10 增长')
-  })
-  it('canonical 首次到达且**仍在可见生成** → 只校准、ticker 保持订阅，随后从真实基线继续', () => {
-    // 官方 usage 可以在 assistant-step 仍然 running（还在流式输出）时到达——
-    // 这一刻只允许"校准"：bootstrap/偏移清零、display 立即等于 canonical，
-    // 但 growing 条件（running + 可见生成 + 字段开 + 非 reduced）没有变化，
-    // 所以订阅必须原样保留，下一 tick 继续从 canonical 增长。
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), '1')
-    assert.equal(listenerCount(), 1)
-    assert.equal(timerRunning(), true)
-    tick(3)
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), '13')
-    // usage 到达（同一 running step 仍在可见生成）
-    assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6214', '瞬时校准')
-    assert.equal(listenerCount(), 1, '仍在可见生成 → 不得退订 ticker')
-    assert.equal(timerRunning(), true, 'interval 必须继续（不能停表再重启）')
-    tick(1)
-    assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6215', '校准后继续 +1')
-    tick(1)
-    assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6216', '继续 +1')
-    tick(1)
-    assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6226', '继续 +10')
-  })
-  it('settle：bootstrap 全部清零（历史会话 / F5 绝不留假值）', () => {
-    renderProbe({ running: true, canonical: undefined, visible: true })
-    tick(5)
-    assert.notEqual(renderProbe({ running: true, canonical: undefined, visible: true }), 'undefined')
-    assert.equal(renderProbe({ running: false, canonical: undefined, visible: true }), 'undefined', 'settle 且无真实值 → —')
-    assert.equal(listenerCount(), 0)
-    assert.equal(timerRunning(), false)
-    tick(20)
-    assert.equal(renderProbe({ running: false, canonical: undefined, visible: true }), 'undefined')
-  })
-  it('Token 字段关闭 → 不订阅、不产生任何视觉值', () => {
-    assert.equal(renderProbe({ running: true, canonical: 1000, visible: true, fieldEnabled: false }), '1000', '有真实值就显示真实值')
-    assert.equal(listenerCount(), 0, '字段关闭不得订阅 ticker')
-    assert.equal(timerRunning(), false)
-    assert.equal(renderProbe({ running: true, canonical: undefined, visible: true, fieldEnabled: false }), 'undefined', '无真实值保持 —')
-    tick(50)
-    assert.equal(listenerCount(), 0)
-    assert.equal(timerRunning(), false)
+
+  it('不原地修改 prevCache（React 19 并发安全）', () => {
+    const prev = { k1: { len: 4, raw: T.estimateTextTokenWeight('abcd', 0) } }
+    const snapshot = JSON.stringify(prev)
+    const next = {}
+    T.estimateTextTokenWeightIncremental(prev, next, 'k1', 'abcdefgh')
+    assert.equal(JSON.stringify(prev), snapshot, 'prevCache 必须保持不可变')
+    assert.equal(next.k1.len, 8)
   })
 })
 
 // ══════════════════════════════════════════════════════════════════════
-// C. 可见生成判定：官方 assistant-step 语义（不看历史 step 的旧文本）
+// C. 流式内容驱动（reasoning + text + tool-call PartialArguments）
 // ══════════════════════════════════════════════════════════════════════
-describe('token 视觉增长 C：assistant 可见输出判定', () => {
-  it('assistantBlockVisible：与官方 blockIsVisible 等价', () => {
-    assert.equal(T.assistantBlockVisible(undefined), false)
-    assert.equal(T.assistantBlockVisible(null), false)
-    assert.equal(T.assistantBlockVisible({ kind: 'tool-call', callId: 'c', name: 'read', argsRaw: '{}' }), false, 'tool-call 不算可见')
-    assert.equal(T.assistantBlockVisible({ kind: 'text', text: '' }), false)
-    assert.equal(T.assistantBlockVisible({ kind: 'text', text: '   \n\t ' }), false, '空白不算可见')
-    assert.equal(T.assistantBlockVisible({ kind: 'text', text: 'For the leg' }), true)
-    assert.equal(T.assistantBlockVisible({ kind: 'reasoning', text: '' }), false)
-    assert.equal(T.assistantBlockVisible({ kind: 'reasoning', text: '正在分析请求' }), true)
-    assert.equal(T.assistantBlockVisible({ kind: 'image', attachment: {} }), true, '其它非 tool-call block 视为可见')
-    assert.equal(T.assistantBlockVisible({ kind: 'other', block: {} }), true)
+describe('token 实时估算 C：流式内容驱动与 tool-call 参数', () => {
+  it('纯空白内容保持 undefined（不虚构 1 token）；有可见内容后按真实长度增长，突破 500 不封顶', () => {
+    assert.equal(renderProbe({
+      running: true,
+      canonical: undefined,
+      steps: [makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('   \n  ')] })],
+    }), 'undefined')
+
+    const shortText = '正在分析代码' // 6 CJK ≈ 3.72 → 4
+    const v1 = Number(renderProbe({
+      running: true,
+      canonical: undefined,
+      steps: [makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING(shortText)] })],
+    }))
+    assert.equal(v1, Math.round(shortText.length * T.TOKEN_EST_WEIGHT_CJK))
+
+    // 长思考（3000 个汉字 ≈ 1860 token）持续增长，绝不在 500 卡死
+    const longThinking = '思考过程'.repeat(750) // 3000 字
+    const v2 = Number(renderProbe({
+      running: true,
+      canonical: undefined,
+      steps: [makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING(longThinking)] })],
+    }))
+    assert.ok(v2 > 1500 && v2 < 2200, '长思考应随内容持续增长且突破 500，实际=' + v2)
   })
-  it('只看 running step：历史 settled step 的旧文本不得启动', () => {
-    const settledWithText = Object.assign(makeStepData(1, {}), { blocks: [REASONING('旧的分析文字')] })
-    assert.equal(T.assistantVisibleGenerationActive([settledWithText]), false, 'settled step 的文本不算')
-    assert.equal(T.assistantVisibleGenerationActive([settledWithText, makeRunningStepData(2, { blocks: [] })]), false, 'running step 还没有可见输出')
-    assert.equal(T.assistantVisibleGenerationActive([settledWithText, makeRunningStepData(2, { blocks: [REASONING('新输出')] })]), true)
-    assert.equal(T.assistantVisibleGenerationActive([settledWithText, makeRunningStepData(2, { blocks: [{ kind: 'tool-call', callId: 'c', name: 'read', argsRaw: '{}' }] })]), false, '只有 tool-call → 不算可见生成')
-    assert.equal(T.assistantVisibleGenerationActive([]), false)
-    assert.equal(T.assistantVisibleGenerationActive(undefined), false)
-    assert.equal(T.assistantVisibleGenerationActive([undefined, null]), false)
+
+  it('tool-call 流式参数（PartialArguments 公开 API）计入运行中估算，且仅限未结算 running step', () => {
+    const step1 = makeRunningStepData(1, { time: T0 + 100, blocks: [TEXT('写入文件：')] })
+    const bigContent = 'const x = 1;\n'.repeat(200) // 2600 ASCII chars ≈ 702 tokens
+    const toolPreparing = [{
+      root: {
+        phase: 'preparing',
+        callId: 'c1',
+        name: 'write_file',
+        step: 1,
+        args: makePartialArgs({ path: 'src/index.js', content: bigContent }),
+      },
+    }]
+    const estWithTool = T.estimateStreamingTurnTokens([step1], toolPreparing, {}, {})
+    const estWithoutTool = T.estimateStreamingTurnTokens([step1], [], {}, {})
+    assert.ok(estWithTool.estimatedOutputTokens > estWithoutTool.estimatedOutputTokens + 600,
+      `tool 参数应明显推高估算：with=${estWithTool.estimatedOutputTokens}, without=${estWithoutTool.estimatedOutputTokens}`)
+
+    // 已经 settled 且上报了 usage 的 step，其 tool-call 不得再被重复算入 live 增量
+    const step1Settled = makeStepData(1, {
+      usage: { inputTokens: 1000, outputTokens: 800 },
+      blocks: [TEXT('写入完成')],
+    })
+    const estAfterSettle = T.estimateStreamingTurnTokens([step1Settled], toolPreparing, {}, {})
+    assert.equal(estAfterSettle.estimatedOutputTokens, 0)
   })
-  it('visualTokenShouldSubscribe：只有真正可能变化的组合才订阅', () => {
-    const cases = [
-      [true, true, true, false, true],    // running + 可见输出 + 字段开 + 非 reduced → 订阅
-      [false, true, true, false, false],  // 历史 / settled
-      [true, false, true, false, false],  // 工具执行 / 等待 / 尚无可见输出
-      [true, true, false, false, false],  // Token 字段关闭
-      [true, true, true, true, false],    // reduced-motion
-      [true, true, undefined, false, true],
-      [true, true, true, undefined, true],
-    ]
-    for (const [running, visible, field, reduced, expected] of cases) {
-      assert.equal(T.visualTokenShouldSubscribe(running, visible, field, reduced), expected,
-        JSON.stringify({ running, visible, field, reduced }))
-    }
+
+  it('PartialArguments 抛错时 FAIL OPEN 退化为 0，不崩 Turn 栏', () => {
+    const step1 = makeRunningStepData(1, { time: T0 + 100, blocks: [] })
+    const brokenTool = [{
+      root: {
+        phase: 'preparing',
+        callId: 'c-bad',
+        name: 'write_file',
+        step: 1,
+        args: { keys() { throw new Error('API changed') } },
+      },
+    }]
+    const est = T.estimateStreamingTurnTokens([step1], brokenTool, {}, {})
+    assert.equal(est.estimatedOutputTokens, 0)
   })
 })
 
 // ══════════════════════════════════════════════════════════════════════
-// D. reduced-motion：立即归 canonical/— 并退订
+// D. 自适应校准（同回合已结算 step）
 // ══════════════════════════════════════════════════════════════════════
-describe('token 视觉增长 D：reduced-motion', () => {
-  it('一开始就 reduced-motion → 不增长、不订阅，直接显示真实值', () => {
-    withMatchMedia(() => ({ matches: true }), () => {
-      assert.equal(renderProbe({ running: true, canonical: 1000, visible: true }), '1000')
-      assert.equal(listenerCount(), 0, 'reduced-motion 不得订阅 ticker')
-      assert.equal(timerRunning(), false)
-      tick(50)
-      assert.equal(renderProbe({ running: true, canonical: 1000, visible: true }), '1000')
+describe('token 实时估算 D：自适应校准与边界保护', () => {
+  it('同回合已结算 step 的真实 outputTokens / 估算值校准后续 step（且夹在 [0.5, 2.0]）', () => {
+    const text1 = 'a'.repeat(400) // rawEst = 108
+    const settledHigh = makeStepData(1, {
+      blocks: [TEXT(text1)],
+      usage: { inputTokens: 500, outputTokens: 216 }, // ratio = 2.0
     })
+    const running2 = makeRunningStepData(2, {
+      time: T0 + 5000,
+      blocks: [TEXT('b'.repeat(400))], // rawEst = 108 → *2.0 = 216
+    })
+    const est = T.estimateStreamingTurnTokens([settledHigh, running2], [], {}, {})
+    assert.equal(est.calibrationFactor, 2.0)
+    assert.equal(est.estimatedOutputTokens, 216)
+
+    // 极端比例被 clamp 到上限 2.0 / 下限 0.5
+    const settledExtremeHigh = makeStepData(1, {
+      blocks: [TEXT(text1)],
+      usage: { inputTokens: 500, outputTokens: 900 },
+    })
+    assert.equal(T.estimateStreamingTurnTokens([settledExtremeHigh, running2], [], {}, {}).calibrationFactor, 2.0)
+    const settledExtremeLow = makeStepData(1, {
+      blocks: [TEXT(text1)],
+      usage: { inputTokens: 500, outputTokens: 45 }, // 45/108 = 0.416 → clamp 0.5
+    })
+    assert.equal(T.estimateStreamingTurnTokens([settledExtremeLow, running2], [], {}, {}).calibrationFactor, 0.5)
   })
-  it('运行中开启 reduced-motion → 已有偏移立即归零（不是"停止增长但保留 6334"）', () => {
-    const mock = makeReducedMotionMock(false)
-    withMatchMedia(() => mock.mql, () => {
-      assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6214')
-      tick(12)
-      const grown = Number(renderProbe({ running: true, canonical: 6214, visible: true }))
-      assert.ok(grown > 6214, '先正常增长：' + grown)
-      mock.set(true) // 用户在会话中途打开系统"减少动态效果"
-      assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6214', '立即归真实值')
-      assert.equal(listenerCount(), 0, '同时退订 ticker')
-      assert.equal(timerRunning(), false)
-      tick(30)
-      assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6214')
+
+  it('已结算 step 含 tool-call 却缺少 argsRaw 时跳过校准，避免虚高系数', () => {
+    const settledIncomplete = makeStepData(1, {
+      blocks: [TEXT('a'.repeat(200)), { kind: 'tool-call', callId: 'c1', name: 'write_file', argsRaw: '' }],
+      usage: { inputTokens: 500, outputTokens: 2000 },
     })
+    const running2 = makeRunningStepData(2, { time: T0 + 5000, blocks: [TEXT('b'.repeat(400))] })
+    const est = T.estimateStreamingTurnTokens([settledIncomplete, running2], [], {}, {})
+    assert.equal(est.calibrationFactor, 1.0, '缺失 tool argsRaw 时不得歪曲校准系数')
   })
-  it('已有 canonical 且偏移 > 0 时开启 reduced-motion → 立即回到 canonical（不是停在偏移值）', () => {
-    const mock = makeReducedMotionMock(false)
-    withMatchMedia(() => mock.mql, () => {
-      assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6214')
-      tick(12)
-      const grown = Number(renderProbe({ running: true, canonical: 6214, visible: true }))
-      assert.equal(grown, 6262, 'canonical + 48（12 tick 的闭式偏移）')
-      assert.equal(listenerCount(), 1)
-      assert.equal(timerRunning(), true)
-      mock.set(true)
-      assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6214', '立即丢弃已滚出的 48')
-      assert.equal(listenerCount(), 0, '同时退订 ticker')
-      assert.equal(timerRunning(), false)
-      tick(30)
-      assert.equal(renderProbe({ running: true, canonical: 6214, visible: true }), '6214')
+
+  it('settled step 自带 inline tool-call argsRaw 时不与 toolCallList 双重计算', () => {
+    const argsRaw = JSON.stringify({ content: 'x'.repeat(800) })
+    const settled = makeStepData(1, {
+      blocks: [TEXT('a'.repeat(200)), { kind: 'tool-call', callId: 'c1', name: 'write_file', argsRaw }],
+      usage: { inputTokens: 500, outputTokens: 300 },
     })
-  })
-  it('无 canonical 时开启 reduced-motion → 立即回到 —（清 bootstrap）', () => {
-    const mock = makeReducedMotionMock(false)
-    withMatchMedia(() => mock.mql, () => {
-      renderProbe({ running: true, canonical: undefined, visible: true })
-      tick(3)
-      assert.notEqual(renderProbe({ running: true, canonical: undefined, visible: true }), 'undefined')
-      mock.set(true)
-      assert.equal(renderProbe({ running: true, canonical: undefined, visible: true }), 'undefined', 'provisional 值不得残留')
-      assert.equal(listenerCount(), 0)
-      assert.equal(timerRunning(), false)
-    })
-  })
-  it('关闭 reduced-motion → 下一个可见生成周期可重新增长（从 canonical 起）', () => {
-    const mock = makeReducedMotionMock(false)
-    withMatchMedia(() => mock.mql, () => {
-      renderProbe({ running: true, canonical: 5000, visible: true })
-      mock.set(true)
-      assert.equal(renderProbe({ running: true, canonical: 5000, visible: true }), '5000')
-      assert.equal(listenerCount(), 0)
-      mock.set(false)
-      assert.equal(renderProbe({ running: true, canonical: 5000, visible: true }), '5000', '恢复仍从真实值起')
-      assert.equal(listenerCount(), 1, '重新订阅')
-      tick(3)
-      assert.equal(renderProbe({ running: true, canonical: 5000, visible: true }), '5012', '重新按步长增长')
-    })
+    const toolList = [{
+      root: { kind: 'tool-result', callId: 'c1', name: 'write_file', step: 1, call: { argsRaw } },
+    }]
+    const running2 = makeRunningStepData(2, { time: T0 + 5000, blocks: [TEXT('b'.repeat(400))] })
+    const withToolList = T.estimateStreamingTurnTokens([settled, running2], toolList, {}, {})
+    const withoutToolList = T.estimateStreamingTurnTokens([settled, running2], [], {}, {})
+    assert.ok(Math.abs(withToolList.calibrationFactor - withoutToolList.calibrationFactor) < 1e-6,
+      'inline argsRaw 与 toolCallList 不得双算')
   })
 })
 
 // ══════════════════════════════════════════════════════════════════════
-// E. 性能：历史 / settled / 工具阶段绝不订阅 200ms ticker
+// E. 完整 TurnBar 端到端：流式思考 + 工具参数 + 单调性 + settle + reduced-motion
 // ══════════════════════════════════════════════════════════════════════
-describe('token 视觉增长 E：ticker 订阅面（性能回归）', () => {
-  it('挂载 100 个历史 Turn：0 listener + timer === null，且 tick 不触发任何重渲染', () => {
-    let renders = 0
-    function HistoricalBar() {
-      renders += 1
-      T.useDisplayTokenAnimation(false, 1234, false, true)
-      return null
-    }
-    const children = []
-    for (let i = 0; i < 100; i += 1) children.push(react.createElement(HistoricalBar, { key: i }))
-    act(() => { root.render(react.createElement(react.Fragment, null, children)) })
-    const baseline = renders
-    assert.ok(baseline >= 100, '100 个历史 Turn 都已挂载：' + baseline)
-    assert.equal(listenerCount(), 0, '历史 Turn 不得进入 visualTokenListeners')
-    assert.equal(timerRunning(), false, '没有活动动画 → interval 必须已 clear')
-    tick(25)
-    assert.equal(listenerCount(), 0)
-    assert.equal(timerRunning(), false)
-    assert.equal(renders, baseline, 'tick 不得触发任何历史 Turn 重渲染')
-  })
+describe('token 实时估算 E：EnhancedTurnProcessView 端到端', () => {
+  it('流式思考 → 工具参数流式增长 → 官方 usage 到达校准 → settle 精确回落；读屏始终为 canonical', () => {
+    const stepsHolder = makeStepsSource([])
+    const toolsHolder = makeStepsSource([])
+    const render = (nodeProps) => act(() => {
+      root.render(react.createElement(T.EnhancedTurnProcessView, Object.assign({
+        node: makeTurnNode({ status: 'open', startTime: T0, steps: [] }),
+        turnProcess: makeTurnProcessOwner(),
+        useTurnData: makeUseTurnData({}),
+        useChat: makeUseChat(stepsHolder, 13, toolsHolder),
+        sessionId: 'sess-live',
+      }, nodeProps)))
+    })
+    const visualTokens = () => visualTokenCount(container)
 
-  it('加入 1 个真正动画的 Turn：listeners = 1、timer 运行；settle 后回到 0 / null', () => {
-    const states = { running: true, visible: true, canonical: 100 }
-    function Bar(props) {
-      T.useDisplayTokenAnimation(props.running, props.canonical, props.visible, true)
-      return null
-    }
-    act(() => { root.render(react.createElement(Bar, states)) })
-    assert.equal(listenerCount(), 1)
-    assert.equal(timerRunning(), true)
-    act(() => { root.render(react.createElement(Bar, Object.assign({}, states, { running: false }))) })
-    assert.equal(listenerCount(), 0, 'settle 后退订')
-    assert.equal(timerRunning(), false, '最后一个订阅者退出 → timer 停止')
-  })
+    // 1. 刚开始还没输出内容 → 保持 — token
+    render()
+    assert.equal(visualTokens(), null)
 
-  it('多个 active Turn 共享同一个 module 级 interval（不各起一个表）', () => {
-    function Bar(props) {
-      T.useDisplayTokenAnimation(props.running, props.canonical, props.visible, true)
-      return null
-    }
+    // 2. 流式思考不断增长（超过 500 token 依然同步上涨）
+    const thought1 = '正在仔细阅读源码并推导数据流。'.repeat(20) // 300 CJK ≈ 186
+    act(() => { stepsHolder.set([makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING(thought1)] })]) })
+    const v1 = visualTokens()
+    assert.ok(v1 >= 150 && v1 <= 220, '思考阶段初值：' + v1)
+    assert.ok(readSrLabel(container).includes('— token'), '读屏在官方 usage 到达前保持 — token')
+
+    const thought2 = thought1 + '继续核对边界条件和回归测试用例。'.repeat(60) // 1260 CJK ≈ 781
+    act(() => { stepsHolder.set([makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING(thought2)] })]) })
+    const v2 = visualTokens()
+    assert.ok(v2 > 600, '突破 500 封顶持续增长：' + v2)
+
+    // 3. 流式工具参数（write_file）→ token 跟着继续涨
     act(() => {
-      root.render(react.createElement(react.Fragment, null,
-        react.createElement(Bar, { key: 'a', running: true, visible: true, canonical: 100 }),
-        react.createElement(Bar, { key: 'b', running: true, visible: true, canonical: 200 }),
-      ))
+      toolsHolder.set([{
+        root: {
+          phase: 'preparing',
+          callId: 'call-w1',
+          name: 'write_file',
+          step: 1,
+          args: makePartialArgs({ path: 'client.js', content: 'console.log(1);\n'.repeat(100) }),
+        },
+      }])
     })
-    assert.equal(listenerCount(), 2, '两个订阅者')
-    assert.equal(timerRunning(), true, '仍只有一个 interval')
-    act(() => {
-      root.render(react.createElement(react.Fragment, null,
-        react.createElement(Bar, { key: 'a', running: true, visible: true, canonical: 100 }),
-        react.createElement(Bar, { key: 'b', running: false, visible: true, canonical: 200 }),
-      ))
+    const v3 = visualTokens()
+    assert.ok(v3 > v2 + 300, `工具参数应继续推高 token：v2=${v2}, v3=${v3}`)
+
+    // 4. Step 1 结算拿到真实 usage（6214）→ 瞬时跳到真实总消耗
+    const settledStep = makeStepData(1, {
+      usage: { inputTokens: 1000, outputTokens: 3214, cacheReadTokens: 2000 },
+      blocks: [REASONING(thought2)],
+      timing: { stepStartTime: T0, firstTokenTime: T0 + 800, completedTime: T0 + 13000 },
     })
-    assert.equal(listenerCount(), 1, '一个退出后另一个仍在')
-    assert.equal(timerRunning(), true, 'timer 继续为剩余订阅者服务')
-  })
-})
+    act(() => { stepsHolder.set([settledStep]) })
+    assert.equal(visualTokens(), 6214)
+    assert.ok(readSrLabel(container).includes('6,214 token'))
 
-// ══════════════════════════════════════════════════════════════════════
-// F. 端到端：Running Turn 栏（截图场景 + 完整生命周期）
-// ══════════════════════════════════════════════════════════════════════
-describe('token 视觉增长 F：Running Turn 栏端到端', () => {
-  const settledStep = makeStepData(1, {
-    usage: { inputTokens: 1000, outputTokens: 3214, cacheReadTokens: 2000 },
-    timing: { stepStartTime: T0, firstTokenTime: T0 + 800, completedTime: T0 + 13000 },
-  })
-  const CANONICAL_AFTER_FIRST_USAGE = '6,214 token' // 1000 + 2000 + 3214
-  function runningProps(stepDataList) {
-    const steps = makeStepsSource(stepDataList)
-    return {
-      node: makeTurnNode({ status: 'open', startTime: T0, endTime: null, reason: undefined, steps: [] }),
-      turnProcess: makeTurnProcessOwner(),
-      useTurnData: makeUseTurnData({}),
-      useChat: makeUseChat(steps, 13),
-    }
-  }
-  function render(props) { act(() => { root.render(react.createElement(T.EnhancedTurnProcessView, props)) }) }
-  const visualLabel = () => readVisualLabel(container)
-  const srLabel = () => readSrLabel(container)
-  const visualTokens = () => visualTokenCount(container)
-
-  it('截图场景：reasoning 已出现但官方 usage 未到 → 视觉从 1 起增长，读屏/tok-s 仍为 —', () => {
-    render(runningProps([makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('正在分析请求 · For the leg, use ...')] })]))
-    assert.equal(visualTokens(), 1, '第一帧 visual token 必须已经出现（不是 —）：' + visualLabel())
-    assert.ok(srLabel().includes('— token'), '读屏值仍是 — token（canonical 未到）：' + srLabel())
-    assert.ok(visualLabel().includes('— tok/s'), 'tok/s 不得因展示值出现：' + visualLabel())
-    assert.equal(listenerCount(), 1, '可见生成 → 订阅 ticker')
-    tick(1)
-    assert.equal(visualTokens(), 2, '+1 节奏')
-    tick(2)
-    assert.equal(visualTokens(), 13, '+1/+10 节奏')
-    assert.ok(srLabel().includes('— token'), '推进 tick 后读屏仍是 — token')
-    assert.ok(visualLabel().includes('— tok/s'), 'tok/s 仍为 —')
-  })
-
-  it('reasoning 文本到达之前不启动（running 但 blocks 为空 → — token，不订阅）', () => {
-    render(runningProps([makeRunningStepData(1, { time: T0 + 100, blocks: [] })]))
-    assert.ok(visualLabel().includes('— token'), '不得提前启动：' + visualLabel())
-    assert.equal(listenerCount(), 0)
-    assert.equal(timerRunning(), false)
-    tick(100)
-    assert.ok(visualLabel().includes('— token'))
-    assert.equal(listenerCount(), 0)
-    // 同一实例：可见 reasoning 一到 → 立即启动
-    render(runningProps([makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('开始分析')] })]))
-    assert.equal(visualTokens(), 1, '出现可见内容即从 1 起：' + visualLabel())
-    assert.equal(listenerCount(), 1)
-    assert.ok(srLabel().includes('— token'), '读屏仍为 —')
-  })
-
-  it('完整生命周期：无输出 → 可见启动 → 工具冻结/退订 → 恢复 → 官方 usage 校准 → 继续 → settle 归真实值', () => {
-    // A. running，尚无可见输出，无 canonical
-    render(runningProps([makeRunningStepData(1, { time: T0 + 100, blocks: [] })]))
-    assert.ok(visualLabel().includes('— token'))
-    assert.equal(listenerCount(), 0)
-    // B. reasoning 首字出现 → bootstrap 1 → 增长
-    render(runningProps([makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('For the leg, use ...')] })]))
-    assert.equal(visualTokens(), 1)
-    tick(6)
-    const provisional = visualTokens()
-    assert.equal(provisional, 25)
-    assert.ok(srLabel().includes('— token'))
-    // C. 工具执行：step1 已 settle（官方 usage 已到），此刻没有 running step → 立即校准 + 退订
-    render(runningProps([settledStep]))
-    assert.equal(visualTokens(), 6214, '官方 usage 一到立即校准（display = canonical）')
-    assert.ok(srLabel().includes(CANONICAL_AFTER_FIRST_USAGE), '读屏同步为真实值')
-    assert.equal(listenerCount(), 0, '工具阶段退订')
-    assert.equal(timerRunning(), false)
-    tick(30)
-    assert.equal(visualTokens(), 6214, '工具执行期间冻结在真实值')
-    // D. 下一个 assistant-step 可见输出 → 从 canonical 基线继续增长
-    render(runningProps([settledStep, makeRunningStepData(2, { time: T0 + 40100, blocks: [REASONING('继续分析')] })]))
-    assert.equal(listenerCount(), 1)
-    const tpsAtResume = /([\d.]+) tok\/s/.exec(visualLabel())[1]
-    tick(3)
-    assert.equal(visualTokens(), 6226, 'canonical + 12')
-    assert.ok(srLabel().includes(CANONICAL_AFTER_FIRST_USAGE), '读屏值恒为 canonical：' + srLabel())
-    assert.equal(/([\d.]+) tok\/s/.exec(visualLabel())[1], tpsAtResume, 'tok/s 是真实 decode 值，不随视觉增长变化')
-    assert.equal(/([\d.]+) tok\/s/.exec(srLabel())[1], tpsAtResume, '视觉与读屏 tok/s 完全一致')
-    // E. settle：只剩真实值（canonical），tick 无效
+    // 5. Turn settle → 只显示官方真实值（OFFICIAL_TOKEN_USAGE.totalTokens = 370,202）
     render({
       node: makeTurnNode({ status: 'closed', startTime: T0, endTime: T1, reason: 'completed', steps: [] }),
-      turnProcess: makeTurnProcessOwner(),
       useTurnData: makeUseTurnData({ tail: { tokenUsage: OFFICIAL_TOKEN_USAGE } }),
-      useChat: makeUseChat(makeStepsSource([settledStep]), 13),
-    })
-    const settledLabel = container.querySelector('.ccg-turn-bar-label').textContent
-    assert.ok(settledLabel.includes('370,202 token'), 'settle 后 = 官方真实 token：' + settledLabel)
-    assert.equal(listenerCount(), 0)
-    assert.equal(timerRunning(), false)
-    tick(40)
-    assert.ok(container.querySelector('.ccg-turn-bar-label').textContent.includes('370,202 token'), 'settle 后 tick 不改动')
-  })
-
-  it('canonical 首次到达但仍在可见生成 → 视觉瞬时校准 + ticker 保持订阅 + 随后继续增长', () => {
-    const usageOnly = { inputTokens: 1000, outputTokens: 3214, cacheReadTokens: 2000 }
-    const runningNoUsage = () => makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('正在分析请求 · For the leg, use ...')] })
-    const runningWithUsage = () => makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('正在分析请求 · For the leg, use ...'), REASONING('继续输出')], usage: usageOnly })
-    // bootstrap 阶段：无 canonical、可见生成
-    render(runningProps([runningNoUsage()]))
-    assert.equal(visualTokens(), 1)
-    assert.ok(srLabel().includes('— token'), '读屏仍是 —：' + srLabel())
-    assert.equal(listenerCount(), 1)
-    assert.equal(timerRunning(), true)
-    tick(3)
-    assert.equal(visualTokens(), 13)
-    // 官方 usage 到达，assistant-step 仍在 running 且仍有可见输出
-    render(runningProps([runningWithUsage()]))
-    assert.equal(visualTokens(), 6214, '瞬时校准到官方真实值')
-    assert.ok(srLabel().includes('6,214 token'), '读屏同步为真实值：' + srLabel())
-    assert.equal(listenerCount(), 1, '仍在可见生成 → ticker 不得退订')
-    assert.equal(timerRunning(), true, 'interval 必须继续')
-    tick(3)
-    assert.equal(visualTokens(), 6226, '校准后从真实基线继续 +1/+1/+10')
-    assert.ok(srLabel().includes('6,214 token'), '读屏恒为 canonical：' + srLabel())
-  })
-
-  it('已有 canonical 且偏移 > 0 时 reduced-motion ON → 视觉与读屏同时回到官方真实值并退订', () => {
-    const mock = makeReducedMotionMock(false)
-    withMatchMedia(() => mock.mql, () => {
-      render(runningProps([makeRunningStepData(1, {
-        time: T0 + 100,
-        blocks: [REASONING('正在分析请求 · For the leg, use ...')],
-        usage: { inputTokens: 1000, outputTokens: 3214, cacheReadTokens: 2000 },
-      })]))
-      assert.equal(visualTokens(), 6214, '起点 = 官方真实值')
-      assert.ok(srLabel().includes('6,214 token'))
-      assert.equal(listenerCount(), 1)
-      tick(6)
-      assert.equal(visualTokens(), 6238, 'canonical + 24')
-      assert.ok(srLabel().includes('6,214 token'), '读屏在动画期间恒为 canonical：' + srLabel())
-      mock.set(true)
-      assert.equal(visualTokens(), 6214, 'reduced-motion 立即丢弃已滚出的偏移')
-      assert.ok(srLabel().includes('6,214 token'), '读屏始终是真实值：' + srLabel())
-      assert.equal(listenerCount(), 0, '同时退订 ticker')
-      assert.equal(timerRunning(), false)
-      tick(20)
-      assert.equal(visualTokens(), 6214, '退订后 tick 不再改动显示')
-      assert.ok(srLabel().includes('6,214 token'))
-    })
-  })
-
-  it('F5 / 历史会话：settled Turn 只显示官方真实值，不订阅 ticker、不残留 provisional', () => {
-    render({
-      node: makeTurnNode({ status: 'closed', startTime: T0, endTime: T1, reason: 'completed', steps: [] }),
-      turnProcess: makeTurnProcessOwner(),
-      useTurnData: makeUseTurnData({ tail: { tokenUsage: OFFICIAL_TOKEN_USAGE } }),
-      useChat: makeUseChat(makeStepsSource([settledStep, makeStepData(2, { usage: { inputTokens: 500, outputTokens: 700, cacheReadTokens: 1000 } })]), 13),
     })
     assert.ok(container.querySelector('.ccg-turn-bar-label').textContent.includes('370,202 token'))
-    assert.equal(listenerCount(), 0, '历史 Turn 不订阅')
-    assert.equal(timerRunning(), false)
-    tick(50)
-    assert.ok(container.querySelector('.ccg-turn-bar-label').textContent.includes('370,202 token'))
   })
-})
 
-// ══════════════════════════════════════════════════════════════════════
-// G. StrictMode 生命周期（subscribe/unsubscribe replay 不得泄漏或重复启动）
-// ══════════════════════════════════════════════════════════════════════
-describe('token 视觉增长 G：StrictMode', () => {
-  it('StrictMode 下：挂载不跳 cap、工具阶段退订、settle 后 0 listener + timer 停止', () => {
-    const states = { running: true, visible: false, canonical: undefined }
-    function Bar(props) {
-      T.useDisplayTokenAnimation(props.running, props.canonical, props.visible, true)
-      return null
-    }
-    const strict = (props) => react.createElement(react.StrictMode, null, react.createElement(Bar, props))
-    // A. running 但无可见输出：不得订阅、不得有任何 provisional
-    act(() => { root.render(strict(states)) })
-    assert.equal(listenerCount(), 0, 'StrictMode：无可见输出不订阅')
-    assert.equal(timerRunning(), false)
-    // B. 可见输出 → 订阅（StrictMode 会 replay subscribe/unsubscribe：只能剩 1 个订阅者）
-    act(() => { root.render(strict(Object.assign({}, states, { visible: true }))) })
-    assert.equal(listenerCount(), 1, 'StrictMode replay 后不得残留重复订阅：' + listenerCount())
-    assert.equal(timerRunning(), true)
-    // C. 工具阶段退订
-    act(() => { root.render(strict(Object.assign({}, states, { visible: false, canonical: 6214 }))) })
-    assert.equal(listenerCount(), 0)
-    assert.equal(timerRunning(), false)
-    // D. settle 后依然干净
-    act(() => { root.render(strict(Object.assign({}, states, { running: false, canonical: 6214 }))) })
-    assert.equal(listenerCount(), 0)
-    assert.equal(timerRunning(), false)
-  })
-  it('StrictMode 端到端（真实栏）：可见启动 → 增长 → 校准 → settle 不残留', () => {
-    const stepWithText = () => makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('For the leg, use ...')] })
-    function render(props) {
-      act(() => {
-        root.render(react.createElement(react.StrictMode, null, react.createElement(T.EnhancedTurnProcessView, props)))
+  it('运行中单调不回退；Turn settle / reduced-motion 开启时精确回落到 canonical', () => {
+    const mm = makeReducedMotionMock(false)
+    withMatchMedia(() => mm.mql, () => {
+      const stepsHolder = makeStepsSource([
+        makeRunningStepData(1, { time: T0 + 100, blocks: [TEXT('中'.repeat(200))] }), // ~124
+      ])
+      const render = (nodeProps) => act(() => {
+        root.render(react.createElement(T.EnhancedTurnProcessView, Object.assign({
+          node: makeTurnNode({ status: 'open', startTime: T0, steps: [] }),
+          turnProcess: makeTurnProcessOwner(),
+          useTurnData: makeUseTurnData({}),
+          useChat: makeUseChat(stepsHolder, 13),
+          sessionId: 'sess-rm',
+        }, nodeProps)))
       })
-    }
-    const props = (list) => ({
-      node: makeTurnNode({ status: 'open', startTime: T0, endTime: null, reason: undefined, steps: [] }),
-      turnProcess: makeTurnProcessOwner(),
-      useTurnData: makeUseTurnData({}),
-      useChat: makeUseChat(makeStepsSource(list), 13),
-    })
-    render(props([stepWithText()]))
-    assert.equal(listenerCount(), 1)
-    const visual = () => readVisualLabel(container)
-    assert.ok(visual().includes('token'), 'StrictMode 下栏正常渲染：' + visual())
-    assert.equal(visualTokenCount(container), 1, 'StrictMode 下 bootstrap 正常从 1 起（不得一挂载就跳 cap）：' + visual())
-    assert.ok(readSrLabel(container).includes('— token'), '读屏仍为 —：' + readSrLabel(container))
-    tick(2)
-    assert.equal(visualTokenCount(container), 3, '严格模式下增长节奏正常：' + visual())
-    render({
-      node: makeTurnNode({ status: 'closed', startTime: T0, endTime: T1, reason: 'completed', steps: [] }),
-      turnProcess: makeTurnProcessOwner(),
-      useTurnData: makeUseTurnData({ tail: { tokenUsage: OFFICIAL_TOKEN_USAGE } }),
-      useChat: makeUseChat(makeStepsSource([]), 13),
-    })
-    assert.equal(listenerCount(), 0, 'settle 后退订')
-    assert.equal(timerRunning(), false)
-    assert.ok(readVisualLabel(container).includes('370,202 token'), 'settle 后 = 官方真实值：' + readVisualLabel(container))
-  })
-})
+      render()
+      assert.ok(visualTokenCount(container) > 100)
 
-// ══════════════════════════════════════════════════════════════════════
-// F. 运行中展示值单调（2026-10-13 评审修复）
-// ══════════════════════════════════════════════════════════════════════
-describe('token 视觉增长 F：运行中展示值不得回退', () => {
-  it('官方 usage 增量小于已累积偏移时，展示值保持不回退；settle 后精确回落 canonical', () => {
-    // 起因：校准分支把 offset 归零 → display = 新 canonical，若新 canonical 只涨了一点点
-    //（小于已累积偏移），用户会看到计数倒退（例：112 → 105）。计数倒退比多显示几十个
-    // token 刺眼得多，所以运行中取历史最大值；真实数据层 canonical 不受影响。
-    assert.equal(renderProbe({ running: true, canonical: 100, visible: true }), '100')
-    tick(3)   // 偏移累积：+1/+1/+10 → offset = 12
-    const grown = Number(renderProbe({ running: true, canonical: 100, visible: true }))
-    assert.equal(grown, 112, '偏移已累积（+12）')
-    const after = Number(renderProbe({ running: true, canonical: 105, visible: true }))
-    assert.ok(after >= grown, '展示值不得回退：' + grown + ' → ' + after)
-    // 官方 usage 明显上涨时照常跟涨
-    const jumped = Number(renderProbe({ running: true, canonical: 900, visible: true }))
-    assert.ok(jumped >= 900, 'canonical 大幅上涨时展示值跟涨：' + jumped)
-    // settle：单调只作用于运行中，真实值必须精确
-    assert.equal(renderProbe({ running: false, canonical: 905, visible: true }), '905')
+      // 运行中若 canonical 到 50（小于当前估算 ~124），保持不倒退
+      const smallerSettled = makeStepData(1, { usage: { inputTokens: 20, outputTokens: 30 } })
+      act(() => { stepsHolder.set([smallerSettled]) })
+      assert.ok(visualTokenCount(container) > 100, '运行中保持单调不倒退')
+
+      // 切换 reduced-motion → 立即精确回落到 canonical 50
+      mm.set(true)
+      assert.equal(visualTokenCount(container), 50, 'reduced-motion 立即回落真实值')
+    })
+  })
+
+  it('React StrictMode 下渲染与估算正常（无 ref 副作用污染）', () => {
+    const stepsHolder = makeStepsSource([
+      makeRunningStepData(1, { time: T0 + 100, blocks: [REASONING('分析中'.repeat(10))] }), // 30 CJK ≈ 19
+    ])
+    act(() => {
+      root.render(react.createElement(react.StrictMode, null,
+        react.createElement(T.EnhancedTurnProcessView, {
+          node: makeTurnNode({ status: 'open', startTime: T0, steps: [] }),
+          turnProcess: makeTurnProcessOwner(),
+          useTurnData: makeUseTurnData({}),
+          useChat: makeUseChat(stepsHolder, 13),
+          sessionId: 'sess-strict',
+        })))
+    })
+    assert.equal(visualTokenCount(container), Math.round(30 * T.TOKEN_EST_WEIGHT_CJK))
   })
 })

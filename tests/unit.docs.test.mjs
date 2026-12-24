@@ -184,10 +184,10 @@ const PAIRED_CLAIMS = [
   // ── 运行中指标口径（展示层 / provisional / decode / durable projection）──
   ['presentation-only', 'presentation-only', '运行中 token 是展示层计数，不是统计值'],
   ['provisional', 'provisional', '运行中首字是 provisional 可见首字延迟'],
-  ['blockIsVisible', 'blockIsVisible', '只有 running + 可见 block 才启动视觉计数'],
-  ['200ms', '200ms', '视觉计数固定 UI tick 节奏'],
-  ['+1, +1, +10', '+1, +1, +10', '确定性步长序列（无随机 jitter）'],
-  ['min(500, max(20, canonicalTokens × 5%))', 'min(500, max(20, canonicalTokens × 5%))', 'canonical 视觉偏移上限'],
+  ['PartialArguments', 'PartialArguments', '运行中 tool-call 流式参数只走公开 API'],
+  ['animation-frame', 'animation-frame', '跟随 DSH 原生 animation-frame 推送（零定时器）'],
+  ['0.62', '0.62', 'CJK 字符权重'],
+  ['clamp(', 'clamp(', '同回合已结算 step 自适应校准系数夹紧区间'],
   ['decode-speed', 'decode-speed', 'tok/s 与官方 StatsPills 同一定义'],
   ['durable 优先', 'durable first', 'TTFT / decode 证据都 durable 优先'],
   // ── 运行栏跟随释放：两侧都必须如实记录（根因未定、插件不打补丁）──

@@ -45,34 +45,29 @@
     **保持 `undefined`**，绝不由展示值回写；
   - `displayTokens`（展示层），只用于运行中 UI，全部状态存在组件本地 ref
     （不写 localStorage / 不写 projection / 不写任何 node data），不参与任何统计：
-    - **有 canonical**：`displayTokens = canonicalTokens + 视觉偏移`；
-    - **无 canonical（官方 usage 尚未首次上报）**：当 **running 的 assistant-step 已经出现
-      可见 reasoning/text**（官方 `blockIsVisible` 语义：tool-call / 空白文本不算）时，
-      token 槽启动 **presentation-only 视觉计数**——第 1 帧就是 `1`，之后按同一节奏增长，
-      独立封顶 **500**；该数值不是统计值，首次真实 usage 到达后**立即校准**到官方 token；
+    - **数据来源（零定时器、零私有 API）**：直接跟随 DSH 原生 `animation-frame` 推送的
+      `useChat(selectTurnNodeSource(turn, "assistant-step"))` 与
+      `useChat(selectTurnNodeSource(turn, "tool-call"))`，只对 `status === "running"` 且
+      尚未上报 `outputTokens` 的 step 做增量字符加权估算：
+      - `assistant-step` 的 `reasoning` + `text` 文本按 Unicode 码点权重累加
+        （CJK `≥ U+2E80` 按 `0.62`，ASCII `≤ 0x7F` 按 `0.27`，其余按 `0.5`），
+        仅在长度增长时扫描新增尾巴（并正确处理跨 chunk 代理对边界）；
+      - `tool-call` 流式参数只调用 `PartialArguments` 公开方法 `keys()` / `text()` /
+        `value()` / `stringLength()`（不访问私有字段），异常时 fail-open 退化为 0；
+    - **有 canonical**：`displayTokens = canonicalTokens + 当前 running step 的实时估算输出`；
+    - **无 canonical（官方 usage 尚未首次上报）**：显示当前 running step 的实时估算输出
+      （纯空白或尚无可见内容时保持 `— token`，不虚构 `1 token`）；
       读屏文本在真实值到达前仍显示 `— token`；
-    - **提示**：刚发消息、模型还没有产出任何可见内容时不启动（不会自己从 0 开始跳）；
-  - **只在模型真的在流式生成可见 assistant 输出时增长**：工具执行、等待结果/审批/子代理、
-    等待期间该 step 已 settle（或尚无可见 block），数字**冻结**不动，也不会退回 `— token`
-    （避免 `137 → — → 数字` 的跳变）；
-  - 节奏固定且确定性：**每 200ms 一个 UI tick**，步长序列 `+1, +1, +10` 循环（无随机 jitter）；
-  - canonical 偏移上限 `min(500, max(20, canonicalTokens × 5%))`（例：1,000 → +50；
-    10,000 → +500；100,000 → +500），到顶即停，等下一次真实 usage；
-  - **官方 usage 更新 → 重新锚定基线（运行中展示值单调不回退）**：bootstrap/偏移清零并按新
-    canonical 重算基线；若新 canonical 加上当前偏移仍小于已显示的 `displayTokens`，运行中
-    展示值保持不倒退（避免 `120 → 105` 的回跳），真实数据层 `canonical` 不受影响。
-    **基线重锚定不改变订阅状态**：
-    若该 assistant-step 仍在流式输出可见内容（running + 可见 block），ticker 保持订阅、
-    下一 tick 继续从新基线增长；若此刻已进入工具执行/等待阶段（没有 running 的可见
-    step），则只维持当前展示值并退订（工具阶段本来就停止增长）。**Turn settle → 全部归零**，
-    历史会话 / 刷新页面精确回落到官方真实值（无 canonical 则回到 `— token`）；
-  - **性能**：视觉 ticker 只在**真正有动画**（运行中 + 已有可见输出 + Token 字段开启 +
-    未开启减少动态效果）时订阅——历史回合、已结束回合、工具执行/等待阶段一律不订阅；
-    没有任何活动订阅者时 module 级 interval **彻底停止**（100 个历史 Turn = 0 订阅者 + 0 定时器）；
-  - 系统「减少动态效果」开启时**立即**归位（丢弃已滚出的视觉偏移：有 canonical → 直接显示
-    canonical，无 canonical → 回到 `— token`）并退订 ticker；
-    会话中途切换该设置会实时生效（媒体查询 change 事件驱动重渲染）；正常模式下视觉数字滚动、
-    sr-only 文本保持 canonical（读屏永远拿到真实值）。
+    - **无 500 硬封顶**：只要思考/正文/工具参数仍在流式输出，数字就同步持续增长；
+      输出停顿、工具执行、等待审批/子代理时自然停住；
+    - **自适应系数校准**：同回合内已结算且具备完整文本/工具参数 raw 的 step（`≥ 40` token）
+      会按 `clamp(真实 outputTokens / 估算值, 0.5, 2.0)` 校准后续 step 的估算系数；
+      settled `sd.blocks` 已自带 `argsRaw` 时不会与 `tool-call` 节点双算；
+    - **单调不回退与精确回落**：运行中若真实 `usage` 略小于已显示的估算值，展示值保持
+      不倒退（真实数据层 `canonical` 不受影响）；**Turn settle** 或开启系统
+      「减少动态效果」时立即精确回落到官方真实值（无 canonical 则回到 `— token`）；
+    - **性能**：已移除原来的 `200ms setInterval` 全局定时器——没有新 chunk 时零定时唤醒、
+      零扫描；Token 字段关闭或 `prefers-reduced-motion` 开启时跳过全部扫描。
 - **滚轮数字动画**：运行中数值变化时逐位滚动（里程表效果，回弹缓动）；完整文案有
   sr-only 副本（读屏无障碍）；系统「减少动态效果」时自动退化为静态数字。
 - **回合栏下常驻分隔线**（`--dsw-alias-line-secondary` token 链式回退，随主题适配）。

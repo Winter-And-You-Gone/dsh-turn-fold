@@ -59,11 +59,12 @@ export function turnDataStore({ spec, tail } = {}) {
 /** 一个已 settle 的 assistant-step 数据（usage + finalNode{usage,timing}，官方形状：
  *  finalNode.usage = assistant/message 事件的 usage、finalNode.timing = AssistantTiming
  *  { stepStartTime, firstTokenTime, completedTime }——completedTime 缺省给 T1）。 */
-export function makeStepData(step, { usage, timing } = {}) {
+export function makeStepData(step, { usage, timing, blocks } = {}) {
   return {
     turn: 13,
     step,
     status: 'settled',
+    ...(blocks === undefined ? {} : { blocks }),
     usage,
     finalNode: timing
       ? {
@@ -202,12 +203,15 @@ export function makeStepsSource(initial = []) {
 
 /** useChat mock：selector 只被用于取 (turn, kind) 的数据源——返回 identity-stable
  *  source（快照发布不触发重渲染，数据变化由 source 自己的订阅驱动）。 */
-export function makeUseChat(stepsHolder, turnNumber = 13) {
+export function makeUseChat(stepsHolder, turnNumber = 13, toolCallsHolder = null) {
   return (selector) => selector({
     nodes: {
-      turnDataSource: (turn, kind) => (turn === turnNumber && kind === 'assistant-step' && stepsHolder
-        ? stepsHolder.source
-        : EMPTY_SOURCE),
+      turnDataSource: (turn, kind) => {
+        if (turn !== turnNumber) return EMPTY_SOURCE
+        if (kind === 'assistant-step' && stepsHolder) return stepsHolder.source
+        if (kind === 'tool-call' && toolCallsHolder) return toolCallsHolder.source
+        return EMPTY_SOURCE
+      },
     },
   })
 }
